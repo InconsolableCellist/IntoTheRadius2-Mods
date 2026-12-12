@@ -16,3 +16,4 @@ CXXHeaderDump/
 UHTHeaderDump/
 ObjectDump*/
 shared/types/
+tools/__pycache__/

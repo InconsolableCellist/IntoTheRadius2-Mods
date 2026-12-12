@@ -18,6 +18,7 @@ grep MyGames /mnt/c/dev/itr2-mod/savebackup/latest.sha256 | sort -k2 > /tmp/clau
 sort -k2 /tmp/claude-1000/s/158212045074/scratchpad/mg-now.sha | diff - /tmp/claude-1000/s/158212045074/scratchpad/mg-old.sha > /dev/null && echo "saves unchanged" >> $LOG || {
   echo "saves changed by the run; restoring from $B" >> $LOG
   sort -k2 /tmp/claude-1000/s/158212045074/scratchpad/mg-now.sha | diff - /tmp/claude-1000/s/158212045074/scratchpad/mg-old.sha | grep '^[<>]' | awk '{print $3}' | sort -u | while read f; do
-    rel=${f#./MyGames/}; if [ -f "$B/MyGames/$rel" ]; then cp -a "$B/MyGames/$rel" "/mnt/c/Users/$WINUSER/Documents/My Games/IntoTheRadius2/$rel"; echo "  restored $rel" >> $LOG; else echo "  NEW FILE (left in place) $rel" >> $LOG; fi
+    rel=${f#./MyGames/}; if [ -f "$B/MyGames/$rel" ]; then cp -a "$B/MyGames/$rel" "/mnt/c/Users/$WINUSER/Documents/My Games/IntoTheRadius2/$rel"; echo "  restored $rel" >> $LOG; else Q2=/mnt/c/dev/itr2-mod/savequarantine/$TAG; mkdir -p "$Q2/$(dirname "$rel")"; mv "/mnt/c/Users/$WINUSER/Documents/My Games/IntoTheRadius2/$rel" "$Q2/$rel"; echo "  NEW FILE moved to $Q2/$rel" >> $LOG; fi
+    case "$rel" in Settings.ini|ConfigReport.ini) ;; *) echo "  !!! SAVE DATA CHANGED: $rel (restored)" >> $LOG ;; esac
   done; }
 tail -5 $LOG
