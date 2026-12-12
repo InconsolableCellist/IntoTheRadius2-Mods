@@ -20,3 +20,4 @@ tools/__pycache__/
 ue/Plugins/*/Binaries/
 ue/Plugins/*/Intermediate/
 *.glb
+ue4ss/ItR2Avatar/avatars/

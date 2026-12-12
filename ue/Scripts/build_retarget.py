@@ -87,7 +87,14 @@ def main():
     hands_to_source = float(args[1]) if len(args) > 1 else 1.0
     folder = f"{ROOT}/{name}"
     proxy = unreal.load_asset(PROXY)
-    mesh = unreal.load_asset(f"{folder}/{name}.{name}")
+    mesh = unreal.load_asset(f"{folder}/{name}.{name}") if unreal.EditorAssetLibrary.does_asset_exist(f"{folder}/{name}") else None
+    if not mesh:
+        for path in unreal.EditorAssetLibrary.list_assets(folder, recursive=False):
+            a = unreal.load_asset(path)
+            if isinstance(a, unreal.SkeletalMesh):
+                mesh = a
+                log(f"avatar mesh: {path}")
+                break
     if not proxy or not mesh:
         log(f"missing proxy ({proxy}) or avatar mesh ({mesh})")
         return

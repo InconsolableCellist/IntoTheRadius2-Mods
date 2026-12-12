@@ -222,6 +222,14 @@ def main():
     else:
         we = [rig.conj(rig.U2E, m) for m in wu]
     wg = [rig.conj(rig.E2G, m) for m in we]
+    # Avatars hide optional parts by scaling a bone to zero, which makes its
+    # world matrix singular. Clamp the scale so locals and inverse binds exist;
+    # the part still collapses to a point, as it does in the source.
+    for i, m in enumerate(wg):
+        t, q, sc = rig.decompose(m)
+        if min(abs(x) for x in sc) < 1e-4:
+            wg[i] = rig.trs(t, q, [x if abs(x) >= 1e-4 else 1e-4 for x in sc])
+            print(f"node {i} {nodes[i]['name']}: zero scale {sc} clamped")
     # The importer builds the skeleton from the joints' local transforms and
     # drops non-joint ancestors (the Armature's -90 degree X rotation turned
     # the whole skeleton on its back), so make the skeleton root's ancestors
@@ -271,6 +279,20 @@ def main():
         gl["materials"].append(mat)
     if not gl["materials"]:
         gl["materials"].append({"name": "Default"})
+
+    # Several skinned renderers become several glTF skins, and the importer then
+    # makes one skeletal mesh (and skeleton) per skin. All binds are already the
+    # node pose, so one skin over every node serves them all: one mesh, one skeleton.
+    merged_skin = None
+    if sum(1 for r in f["renderers"] if r["skinned"]) > 1:
+        ibm = array("f")
+        for i in range(len(nodes)):
+            im = rig.inv(wg[i])
+            ibm.extend([im[a][b] for b in range(4) for a in range(4)])
+        gl["skins"].append({"name": "merged_skin", "joints": list(range(len(nodes))),
+                            "inverseBindMatrices": acc(ibm.tobytes(), 5126, len(nodes), "MAT4")})
+        merged_skin = 0
+        print(f"merging {sum(1 for r in f['renderers'] if r['skinned'])} skinned renderers into one skin of {len(nodes)} joints")
 
     for ri, r in enumerate(f["renderers"]):
         m = f["meshes"][r["mesh"]]
@@ -327,15 +349,18 @@ def main():
             for b in range(nb):
                 im = rig.inv(wg[joints[b]])
                 ibm.extend([im[i][j] for j in range(4) for i in range(4)])  # column-major
-            gl["skins"].append({"name": r["name"] + "_skin", "joints": joints, "inverseBindMatrices": acc(ibm.tobytes(), 5126, nb, "MAT4")})
-            skin = len(gl["skins"]) - 1
+            if merged_skin is None:
+                gl["skins"].append({"name": r["name"] + "_skin", "joints": joints, "inverseBindMatrices": acc(ibm.tobytes(), 5126, nb, "MAT4")})
+                skin = len(gl["skins"]) - 1
+            else:
+                skin = merged_skin
             J = array("H", [0] * (vc * 4)); W = array("f", [0.0] * (vc * 4))
             for v in range(vc):
                 tot = 0.0
                 for k in range(4):
                     w = m["bw"][v * 4 + k]; bi = m["bi"][v * 4 + k]
                     if w > 0 and 0 <= bi < nb:
-                        J[v * 4 + k] = bi; W[v * 4 + k] = w; tot += w
+                        J[v * 4 + k] = bi if merged_skin is None else joints[bi]; W[v * 4 + k] = w; tot += w
                 if tot > 0:
                     for k in range(4):
                         W[v * 4 + k] /= tot

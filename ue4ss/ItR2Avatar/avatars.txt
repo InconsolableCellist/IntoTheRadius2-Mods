@@ -1,0 +1,18 @@
+# ItR2Avatar configuration. Lines are key = value; lines starting with # are ignored.
+#
+# Avatars you have installed (each comes as a pak in Content\Paks\~mods plus a
+# .slots.txt file in this mod's avatars folder):
+#   avatar.<Name> = <mesh path> | <anim blueprint class path> | <slots file>
+avatar.Rex = /Game/Mods/ItR2Avatars/Rex/Rex.Rex | /Game/Mods/ItR2Avatars/Rex/ABP_Rex.ABP_Rex_C | Rex.slots.txt
+avatar.RexGothPunk = /Game/Mods/ItR2Avatars/RexFTSPSlessmaterialslots/RexFTSPSlessmaterialslots.RexFTSPSlessmaterialslots | /Game/Mods/ItR2Avatars/RexFTSPSlessmaterialslots/ABP_RexFTSPSlessmaterialslots.ABP_RexFTSPSlessmaterialslots_C | RexFTSPSlessmaterialslots.slots.txt
+avatar.VoltexRex = /Game/Mods/ItR2Avatars/VoltexRex/VoltexRex.VoltexRex | /Game/Mods/ItR2Avatars/VoltexRex/ABP_VoltexRex.ABP_VoltexRex_C | VoltexRex.slots.txt
+
+# Who wears what, by the player's Steam name exactly as the game shows it.
+# Both players need the same lines (and the same avatar paks) to see each other.
+#   player.<Steam name> = <Name> or none
+# player.YourSteamName = Rex
+# player.FriendOne = RexGothPunk
+# player.FriendTwo = VoltexRex
+
+# Everyone not listed above: none keeps the game's own body.
+default = none

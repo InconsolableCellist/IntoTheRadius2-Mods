@@ -22,17 +22,32 @@ def log(msg):
     unreal.log("[ItR2Import] " + msg)
 
 
-def ensure_label():
-    path = ROOT + "/Label_ItR2Avatars"
+def ensure_shared_labels():
+    """Chunk 100: only the shared folders. A label at the root would also take in
+    every avatar's folder (labels cover subfolders), so it is removed."""
+    root_label = ROOT + "/Label_ItR2Avatars"
+    if unreal.EditorAssetLibrary.does_asset_exist(root_label):
+        unreal.EditorAssetLibrary.delete_asset(root_label)
+        log("removed the root label")
+    for folder in ("Shared", "GameBodyProxy"):
+        if unreal.EditorAssetLibrary.does_directory_exist(ROOT + "/" + folder):
+            ensure_label(ROOT + "/" + folder, "Label_" + folder, 100, 100)
+
+
+def ensure_label(folder=ROOT, asset="Label_ItR2Avatars", chunk=100, priority=100):
+    """Chunk 100 holds the shared assets (stand-in rig, master material); each
+    avatar's folder gets its own label and chunk (101, 102, ...) so it ships as
+    its own pak, which a player installs only for the avatars they want."""
+    path = folder + "/" + asset
     if unreal.EditorAssetLibrary.does_asset_exist(path):
         label = unreal.EditorAssetLibrary.load_asset(path)
     else:
         factory = unreal.DataAssetFactory()
         factory.set_editor_property("data_asset_class", unreal.PrimaryAssetLabel)
-        label = unreal.AssetToolsHelpers.get_asset_tools().create_asset("Label_ItR2Avatars", ROOT, unreal.PrimaryAssetLabel, factory)
+        label = unreal.AssetToolsHelpers.get_asset_tools().create_asset(asset, folder, unreal.PrimaryAssetLabel, factory)
     rules = label.get_editor_property("rules")
-    rules.set_editor_property("chunk_id", 100)
-    rules.set_editor_property("priority", 100)
+    rules.set_editor_property("chunk_id", chunk)
+    rules.set_editor_property("priority", priority)
     rules.set_editor_property("cook_rule", unreal.PrimaryAssetCookRule.ALWAYS_COOK)
     # Not recursive: dependencies outside our folder (the Interchange glTF
     # materials) are already in the game and must not be overridden by our pak.
@@ -164,7 +179,9 @@ def import_glb(filename, name):
 def main():
     args = sys.argv[1:]
     if args[:1] == ["--label-only"]:
-        ensure_label()
+        ensure_shared_labels()
+        if len(args) > 2:
+            ensure_label(ROOT + "/" + args[1], "Label_" + args[1], int(args[2]), 200)
         return
     if len(args) < 2:
         log("usage: import_avatar.py <file.glb> <Name>")
@@ -172,8 +189,10 @@ def main():
     global MANIFEST_DIR
     import os
     MANIFEST_DIR = os.path.dirname(args[0])
-    ensure_label()
+    ensure_shared_labels()
     import_glb(args[0], args[1])
+    if len(args) > 2 and int(args[2]) != 100:
+        ensure_label(ROOT + "/" + args[1], "Label_" + args[1], int(args[2]), 200)
     log("done")
 
 
