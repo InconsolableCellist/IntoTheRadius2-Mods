@@ -86,6 +86,81 @@ end
 local stats = {}
 local probe_actor = nil -- set by build(), read by capture()
 
+
+-- Load any asset by object path, also from loose mod paks (not in the AssetRegistry).
+local function get_asset(path)
+    local o = safe(function() return StaticFindObject(path) end)
+    if valid(o) then return o end
+    local pkg, an = path:match("^(.-)%.([^./]+)$")
+    local arh = StaticFindObject("/Script/AssetRegistry.Default__AssetRegistryHelpers")
+    return safe(function() return arh:GetAsset({ PackageName = FName(pkg, EFindName.FNAME_Add), AssetName = FName(an, EFindName.FNAME_Add) }) end)
+end
+
+local function tex_params(mi)
+    local out = {}
+    safe(function()
+        mi.TextureParameterValues:ForEach(function(_, e)
+            local v = e:get()
+            local n = v.ParameterInfo.Name:ToString()
+            local t = v.ParameterValue
+            out[#out + 1] = { name = n, tex = t }
+        end)
+    end)
+    return out
+end
+
+local function scalar_names(mi)
+    local out = {}
+    safe(function()
+        mi.ScalarParameterValues:ForEach(function(_, e)
+            local v = e:get(); out[#out + 1] = v.ParameterInfo.Name:ToString() .. "=" .. string.format("%.3f", v.ParameterValue)
+        end)
+    end)
+    return table.concat(out, " ")
+end
+
+-- Stock UE 5.5.4 cooks shaders the game (Meta's 5.5 fork) does not accept, so
+-- our own materials draw as the default material. Instead, make dynamic
+-- instances of a material the game already compiled for skinned meshes and
+-- put our cooked textures into its base-colour parameter.
+function apply_game_material(skc, path)
+    local gm = get_asset(path)
+    if not valid(gm) then log("gamemat %s not found", path); return end
+    local m, depth = gm, 0
+    local base_param, normal_param = nil, nil
+    while valid(m) and depth < 6 do
+        log("gamemat chain %d: %s", depth, m:GetFullName())
+        for _, tp in ipairs(tex_params(m)) do
+            local tn = valid(tp.tex) and tp.tex:GetFullName() or "nil"
+            log("   texture param %s = %s", tp.name, tn)
+            local l = tp.name:lower()
+            if not base_param and (l:find("albedo") or l:find("base") or l:find("diffuse") or l:find("color")) then base_param = tp.name end
+            if not normal_param and l:find("normal") then normal_param = tp.name end
+        end
+        local sc = scalar_names(m)
+        if sc ~= "" then log("   scalars %s", sc) end
+        m = safe(function() return m.Parent end); depth = depth + 1
+    end
+    base_param = cfg.gametex or base_param
+    log("gamemat: base param %s, normal param %s", tostring(base_param), tostring(normal_param))
+    if not base_param then return end
+    local kml = StaticFindObject("/Script/Engine.Default__KismetMaterialLibrary")
+    local flat = get_asset("/Engine/EngineMaterials/DefaultNormal.DefaultNormal")
+    local n = safe(function() return skc:GetNumMaterials() end) or 0
+    for i = 0, n - 1 do
+        local ours = skc:GetMaterial(i)
+        local tex = nil
+        for _, tp in ipairs(tex_params(ours)) do if tp.name == "BaseColorTexture" then tex = tp.tex end end
+        local mid = kml:CreateDynamicMaterialInstance(skc, gm, FName("ItR2Avatar_" .. i), 0)
+        if valid(mid) then
+            if valid(tex) then mid:SetTextureParameterValue(FName(base_param), tex) end
+            if normal_param and valid(flat) then mid:SetTextureParameterValue(FName(normal_param), flat) end
+            skc:SetMaterial(i, mid)
+        end
+        log("gamemat slot %d: texture %s -> %s", i, valid(tex) and tex:GetFullName() or "nil", valid(mid) and mid:GetFullName() or "no MID")
+    end
+end
+
 local function build()
     local t0 = os.clock()
     local pc = FindFirstOf("PlayerController")
@@ -251,9 +326,27 @@ local function build()
                     for i = 0, n - 1 do safe(function() skc:SetMaterial(i, m) end) end
                     log("pak mesh: %d slots set to %s", n, valid(m) and m:GetFullName() or "nil")
                 end
-                if cfg.pakoffset then
-                    safe(function() skc:K2_SetRelativeLocation({ X = 0, Y = tonumber(cfg.pakoffset), Z = 0 }, false, {}, true) end)
+                if cfg.gamemat and cfg.gamemat ~= "" then
+                    local ok, err = pcall(apply_game_material, skc, cfg.gamemat)
+                    if not ok then log("gamemat failed: %s", tostring(err)) end
                 end
+                if cfg.pakoffset then
+                    local ox, oy, oz = cfg.pakoffset:match("^(%-?[%d.]+),(%-?[%d.]+),(%-?[%d.]+)$")
+                    if not ox then ox, oy, oz = 0, tonumber(cfg.pakoffset) or 0, 0 end
+                    safe(function() skc:K2_SetRelativeLocation({ X = tonumber(ox), Y = tonumber(oy), Z = tonumber(oz) }, false, {}, true) end)
+                end
+                safe(function()
+                    local nb = skc:GetNumBones()
+                    local lo, hi = { 1e9, 1e9, 1e9 }, { -1e9, -1e9, -1e9 }
+                    for bi = 0, nb - 1 do
+                        local bn = skc:GetBoneName(bi)
+                        local l = skc:GetSocketLocation(bn)
+                        lo = { math.min(lo[1], l.X), math.min(lo[2], l.Y), math.min(lo[3], l.Z) }
+                        hi = { math.max(hi[1], l.X), math.max(hi[2], l.Y), math.max(hi[3], l.Z) }
+                    end
+                    local c = skc:K2_GetComponentLocation()
+                    log("pak mesh at (%.0f %.0f %.0f); bones span X %.0f..%.0f Y %.0f..%.0f Z %.0f..%.0f", c.X, c.Y, c.Z, lo[1], hi[1], lo[2], hi[2], lo[3], hi[3])
+                end)
                 log("pak mesh component %s, asset now %s, bones %s", skc:GetFullName(),
                     tostring(safe(function() return skc.SkeletalMeshAsset:GetFullName() end)),
                     tostring(safe(function() return skc:GetNumBones() end)))
@@ -343,6 +436,8 @@ end
 
 local wall0 = os.time()
 local pawn_at, built, shot, quitting = nil, false, false, false
+local late_shot, last_beat = false, 0
+local LATE = tonumber(cfg.late_shot or "0") or 0 -- seconds after the first shot
 local ic_started, ic_reported = false, false
 LoopAsync(1000, function()
     local t = os.time() - wall0
@@ -379,6 +474,19 @@ LoopAsync(1000, function()
             ok, err = pcall(capture, (cfg.shotname or "probe") .. "-only-basecolor.png", true, 7)
             if not ok then log("capture (basecolor) failed: %s", tostring(err)) end
         end)
+    end
+    if shot and LATE > 0 and not late_shot and os.time() - pawn_at >= DELAY + 10 + LATE then
+        late_shot = true
+        ExecuteInGameThread(function()
+            local ok, err = pcall(capture, (cfg.shotname or "probe") .. "-late.png", false)
+            if not ok then log("late capture failed: %s", tostring(err)) end
+            ok, err = pcall(capture, (cfg.shotname or "probe") .. "-late-only.png", true)
+            if not ok then log("late capture (only) failed: %s", tostring(err)) end
+        end)
+    end
+    if built and t - last_beat >= 30 then
+        last_beat = t
+        log("alive at %ds", t)
     end
     if QUIT_AFTER > 0 and t >= QUIT_AFTER and not quitting then
         quitting = true
