@@ -1,18 +1,22 @@
-# ItR2 Avatars: which avatars are installed, and who wears which.
+# ItR2 Avatars: which avatars are installed, and what players without the mod wear.
 # Saved changes are picked up within two seconds, also while the game runs.
 # Lines are key = value. A line starting with # is a comment.
 #
-# Each PC decides from this file what every player wears. So for co-op, both of
-# you put both of your Steam names here, and both of you install the same avatars.
+# Normally you need nothing here: every player picks their own avatar (settings.txt or F2),
+# and the mod shows that choice on the other players' PCs. That needs the mod on the host's
+# PC too, and the same avatars installed on every PC.
 
 # ---------------------------------------------------------------------------------------------
-# Who wears what: player.<Steam name> = <avatar name>, with the Steam name exactly as
-# the panel at the top left of the game window shows it (capital letters do not matter).
-# Your own avatar comes from settings.txt; avatar = auto there uses your line here.
+# For players whose choice does not arrive (no mod, or a host without the mod):
+#   player.<Steam name> = <avatar name>, with the name exactly as the panel at the top left
+#   shows it (capital letters do not matter). Your own avatar = auto in settings.txt also
+#   uses your line here.
+# To overrule what a player chose for themselves, on your PC only:
+#   force.<Steam name> = <avatar name> or none
 # ---------------------------------------------------------------------------------------------
 player.SteamName = Rex_Quest_12_No_Feathers_Modified_FurCheeks
 # player.FriendsSteamName = RexFTSPSlessmaterialslots
-# player.AnotherFriendsSteamName = VoltexRex
+# force.AnotherFriendsSteamName = VoltexRex
 
 # Everyone not listed above: none keeps the game's own body. Or put an avatar name here.
 default = none

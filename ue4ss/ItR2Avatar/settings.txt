@@ -25,5 +25,9 @@ hide_head = on
 # Hold a T-pose (arms straight out at shoulder height) for 1.5 seconds to rebuild your avatar.
 tpose_rebind = on
 
+# Share your avatar choice with the other players who have this mod, and show theirs (on or off).
+# Needs the mod on the host's PC too: the host passes the choices on.
+net = on
+
 # More detail in the session log (on or off).
 log_verbose = off

@@ -1,11 +1,12 @@
-# ItR2 Avatars 0.5.0: how to install
+# ItR2 Avatars 0.6.0: how to install
 
 This mod swaps the player bodies in Into the Radius 2 for After the Fall avatars.
 Three avatars come with it: Rex, RexFTSPSlessmaterialslots and VoltexRex.
 
 **Please read this first.** So far this has only been tested in flat (desktop)
-mode on one PC. The headset (VR) and real co-op over the network are being
-tested right now, with you. If something looks wrong, we want to hear about it.
+mode on one PC. Sharing avatar choices over the network is new in 0.6.0 and has
+only been tested offline so far. The headset (VR) and real co-op are being tested
+right now, with you. If something looks wrong, we want to hear about it.
 
 ## 1. Close the game
 
@@ -37,35 +38,37 @@ You'll come back to this folder later. It is the mod folder:
 
     IntoTheRadius2\Binaries\Win64\ue4ss\Mods\ItR2Avatar
 
-## 4. Tell the mod who wears what (avatars.txt)
+## 4. Choose your avatar
 
-1. In the mod folder, right-click `avatars.txt` and choose **Open with**, then
-   **Notepad**.
-2. Near the top are the lines that say who wears what. Each line looks like this:
+Each player chooses their own avatar, and everyone else with the mod sees that choice.
+Choose yours in either of two ways:
 
-       player.SteamName = AvatarName
+- In the game, press **F2** until you have the avatar you want (see step 6), or
+- open `settings.txt` in the mod folder with Notepad and change the `avatar =` line
+  to one of these names, then save:
+  - **Rex_Quest_12_No_Feathers_Modified_FurCheeks**
+  - **RexFTSPSlessmaterialslots**
+  - **VoltexRex**
 
-   Add a line for yourself and one for your friend:
+For the choices to reach the other players, **the host (the player whose game the
+others join) must have the mod too**. Everyone needs the same avatars installed.
 
-       player.SteamName = Rex_Quest_12_No_Feathers_Modified_FurCheeks
-       player.YourSteamName = VoltexRex
+### avatars.txt (optional)
 
-   A line that starts with `#` is switched off. Delete the `#` to switch it on.
-3. The avatar names you can use are listed at the bottom of the file, after
-   `avatar.`:
-   - **Rex_Quest_12_No_Feathers_Modified_FurCheeks**
-   - **RexFTSPSlessmaterialslots**
-   - **VoltexRex**
-4. Save the file (Ctrl+S).
+You only need `avatars.txt` in two cases:
 
-You and your friend both need the same lines. Each PC uses its own `avatars.txt`
-to decide what everyone looks like. If only you list your friend, only you see
-their avatar.
+- **Players whose choice doesn't arrive**, because they don't have the mod or the host
+  doesn't. Give them an avatar on your screen with a line like this:
 
-Not sure how your friend's Steam name is spelled in the game? Start the game
-anyway (step 6). The panel shows the other player's name exactly. Fix the line
-and save, and the change shows up within about two seconds. You don't need to
-restart. Capital letters don't matter.
+      player.SteamName = VoltexRex
+
+- **To overrule a player's own choice on your screen only:**
+
+      force.SteamName = none
+
+Use the Steam name exactly as the panel shows it (capital letters don't matter). A
+line that starts with `#` is switched off; delete the `#` to switch it on. Save with
+Ctrl+S. Changes show up within about two seconds, without restarting.
 
 ## 5. Your own settings (settings.txt, optional)
 
@@ -81,6 +84,8 @@ has a comment above it saying what it does. The ones you might change:
 - `hide_head = on` hides your own avatar's head from your view, so it doesn't
   block the camera. Other players still see it.
 - `tpose_rebind = on` turns on the T-pose rebuild (see below).
+- `net = on` shares your choice with the other players and shows theirs. With
+  `off`, nothing is sent and avatars.txt decides what the others wear on your screen.
 - `log_verbose = off`: leave it off unless we ask you to turn it on.
 
 Saved changes are picked up within about two seconds, even while the game runs.
@@ -91,16 +96,22 @@ Start the game from Steam as usual. Once you are in a level, a small dark panel
 appears in the **top left corner of the game window on your monitor**. It does
 not appear in the headset. It looks like this:
 
-    ItR2 Avatars 0.5.0
+    ItR2 Avatars 0.6.0
     You: Rex_Quest_12_No_Feathers_Modified_FurCheeks
     F2 next avatar   F3 avatar on/off   T-pose 1.5 s: rebuild
-    FriendsSteamName: VoltexRex
+    Net: synced through the host
+    FriendsSteamName: VoltexRex (their choice)
 
 - **You:** shows the avatar you're wearing, or "avatar off".
-- Each other player in the session gets one line: their Steam name, then the
-  avatar they wear on your screen. If your avatars.txt has no line for them
-  yet, it says **not in avatars.txt**. Copy the name exactly as shown into
-  avatars.txt.
+- **Net:** whether choices are being shared:
+  - "you host; 1 other player with the mod" (you are the host);
+  - "synced through the host" (it works);
+  - "no answer: the host may not have the mod" (avatars.txt is used instead);
+  - "off" if `net = off`.
+- Each other player gets one line: their Steam name, then what they wear on your
+  screen. It says **(their choice)** when the choice came from their PC. If it says
+  **no mod** or **not in avatars.txt**, their choice didn't arrive; you can give
+  them an avatar in avatars.txt (step 4).
 
 ### Keys (they only work while the game window is in front)
 
@@ -125,8 +136,11 @@ please tell us whether it works.
   turns the whole mod off. Then send us the files listed below.
 - **No panel:** check that `IntoTheRadius2\Binaries\Win64\dwmapi.dll` and the
   `ue4ss` folder are there (step 3).
-- **Your friend has no avatar on your screen:** look at the panel. If it says
-  "not in avatars.txt", copy the name it shows into avatars.txt.
+- **Your friend has no avatar on your screen:** look at the panel's Net line and
+  your friend's line. If the host has no mod, or your friend has no mod, add
+  `player.TheirSteamName = AvatarName` to avatars.txt (step 4).
+- **Your friend's choice shows as "file missing":** they chose an avatar you don't
+  have installed.
 
 ### What to send us
 

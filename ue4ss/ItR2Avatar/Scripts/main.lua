@@ -19,7 +19,7 @@
 -- and no per-tick logging. The dev test harness (harness.lua) is loaded only in the
 -- dev game copy, never from a real install.
 
-local VERSION = "0.5.0"
+local VERSION = "0.6.0"
 local NAME = "ItR2 Avatars"
 local TAG = "[ItR2Avatar] "
 
@@ -112,11 +112,15 @@ hide_head = on
 # Hold a T-pose (arms straight out at shoulder height) for 1.5 seconds to rebuild your avatar.
 tpose_rebind = on
 
+# Share your avatar choice with the other players who have this mod, and show theirs (on or off).
+# Needs the mod on the host's PC too: the host passes the choices on.
+net = on
+
 # More detail in the session log (on or off).
 log_verbose = off
 ]]
 local S_DEFAULTS = { avatar = "auto", enabled = "on", overlay = "on", first_person_body = "full",
-    hide_head = "on", tpose_rebind = "on", log_verbose = "off" }
+    hide_head = "on", tpose_rebind = "on", net = "on", log_verbose = "off" }
 
 local function read_file(path)
     local f = io.open(path, "r")
@@ -203,6 +207,28 @@ load_avatars()
 log("settings: avatar %s, enabled %s, overlay %s, first_person_body %s, hide_head %s, tpose_rebind %s, log_verbose %s",
     S.avatar, S.enabled, S.overlay, S.first_person_body, S.hide_head, S.tpose_rebind, S.log_verbose)
 
+-- CHOICE_BEGIN (tools/net_test.lua checks this block offline)
+-- The avatar name as listed in avatars.txt, whatever its case (nil if not installed here).
+local function preset_key(name)
+    if not name then return nil end
+    if PRESETS[name] then return name end
+    local low = name:lower()
+    for k in pairs(PRESETS) do if k:lower() == low then return k end end
+    return nil
+end
+
+-- Network sync state (see the "Network sync" section further down).
+local NET = { by_pid = {}, host_seen = false, no_mod = {} }
+
+local function entry(prefix, name)
+    if not name then return nil end
+    local v = cfg[prefix .. name]
+    if v then return v end
+    local want = (prefix .. name):lower()
+    for k, x in pairs(cfg) do if k:lower() == want then return x end end
+    return nil
+end
+
 local function player_entry(name)
     if not name then return nil end
     local v = cfg["player." .. name]
@@ -213,7 +239,7 @@ local function player_entry(name)
 end
 
 -- What a pawn should wear: returns the preset name, or nil with a reason for the panel.
-local function choice_for(player_name, is_local)
+local function choice_for(player_name, is_local, pid)
     if is_local then
         if S.enabled ~= "on" then return nil, "avatar off" end
         local a = S.avatar
@@ -222,19 +248,36 @@ local function choice_for(player_name, is_local)
             if not a or a == "none" then a = PRESET_NAMES[1] end
         end
         if not a then return nil, "no avatar" end
-        if not PRESETS[a] then return nil, "file missing: " .. a end
-        return a
+        local k = preset_key(a)
+        if not k then return nil, "file missing: " .. a end
+        return k
     end
-    local a = player_entry(player_name)
-    if not a and not player_name then a = cfg.unowned end -- harness stand-in pawns
+    -- 1. force.<name> in avatars.txt always wins.
+    local a, src = entry("force.", player_name), "avatars.txt force"
+    -- 2. What the player chose on their own PC (synced over the network).
+    local synced = pid and NET.by_pid[pid]
+    if not a and synced then
+        if synced == "-" then return nil, "avatar off (their choice)", "sync" end
+        local k = preset_key(synced)
+        if not k then return nil, "file missing: " .. synced .. " (their choice)", "sync" end
+        return k, nil, "sync"
+    end
+    -- 3. player.<name> in avatars.txt, then default.
+    if not a then a, src = player_entry(player_name), "avatars.txt" end
+    if not a and not player_name then a, src = cfg.unowned, "harness" end -- harness stand-in pawns
+    local nomod = pid and NET.no_mod[pid]
     if not a and (cfg.default or "none") == "none" then
-        return nil, player_name and "not in avatars.txt" or "name not known yet"
+        if nomod then return nil, "no mod", "none" end
+        return nil, player_name and "not in avatars.txt" or "name not known yet", "none"
     end
-    a = a or cfg.default
-    if a == "none" then return nil, "normal body (none in avatars.txt)" end
-    if not PRESETS[a] then return nil, "file missing: " .. a end
-    return a
+    if not a then a, src = cfg.default, "avatars.txt default" end
+    if nomod then src = src .. ", no mod" end
+    if a == "none" then return nil, "normal body (" .. src .. ")", src end
+    local k = preset_key(a)
+    if not k then return nil, "file missing: " .. a, src end
+    return k, nil, src
 end
+-- CHOICE_END
 
 ---------------------------------------------------------------------------------------------
 -- Components of a pawn, without scanning every component in the world
@@ -388,8 +431,9 @@ end
 local function apply(p, is_local, player_name)
     local key = p:GetFullName()
     if APPLIED[key] then return APPLIED[key] end
-    local choice, reason = choice_for(player_name, is_local)
-    local base = { pawn = p, is_local = is_local, player = player_name, why = reason }
+    local pid = (not is_local) and M.pawn_pid(p) or nil
+    local choice, reason, src = choice_for(player_name, is_local, pid)
+    local base = { pawn = p, is_local = is_local, player = player_name, why = reason, pid = pid, src = src }
     if not choice then APPLIED[key] = setmetatable({ none = true }, { __index = base }); return nil end
     local preset = PRESETS[choice]
     local b = comp_named(p, "CharacterMesh0")
@@ -437,7 +481,7 @@ local function apply(p, is_local, player_name)
         end
     end
     APPLIED[key] = rec
-    event("%s (%s) wears %s", player_name or "unnamed pawn", is_local and "you" or "other player", choice)
+    event("%s (%s) wears %s%s", player_name or "unnamed pawn", is_local and "you" or "other player", choice, src and src ~= "" and (" (" .. src .. ")") or "")
     return rec
 end
 
@@ -489,6 +533,13 @@ M.pawn_name = function(p)
     if n == "" then n = nil end
     return n
 end
+-- The player's id in this session (PlayerState.PlayerId), the key for synced choices.
+M.pawn_pid = function(p)
+    local ps = safe(function() return p.PlayerState end)
+    if not valid(ps) then return nil end
+    local id = safe(function() return ps:GetPlayerId() end) or safe(function() return ps.PlayerId end)
+    return type(id) == "number" and id or nil
+end
 local function watch_pawns()
     for _, p in ipairs(FindAllOf("BP_RadiusPlayerCharacter_Gameplay_C") or {}) do
         if valid(p) then
@@ -511,6 +562,16 @@ local function watch_pawns()
                 if pname then
                     take_off(key, "the player's name arrived")
                     pcall(apply, p, false, pname)
+                end
+            elseif not APPLIED[key].is_local then
+                -- Their choice (or avatars.txt) changed: put the new one on.
+                local r = APPLIED[key]
+                local pid = M.pawn_pid(p) or r.pid
+                local c, why = choice_for(r.player, false, pid)
+                if c ~= (not r.none and r.preset or nil) or (c == nil and why ~= r.why) then
+                    take_off(key, "their choice changed")
+                    if c or why ~= r.why then event("%s now: %s", r.player or "a player", c or why) end
+                    pcall(apply, p, false, r.player)
                 end
             end
         end
@@ -607,6 +668,222 @@ end
 ---------------------------------------------------------------------------------------------
 local panel = { widget = nil, text = nil, shown_text = nil, failed = false }
 
+-- NET_BEGIN (tools/net_test.lua runs this block against fake PlayerControllers)
+---------------------------------------------------------------------------------------------
+-- Network sync: each player's own choice reaches the others' PCs.
+--
+-- Two stock engine RPCs of the PlayerController carry it; the game adds no handling of
+-- its own to either, and no game function is patched:
+--   client -> host: ServerCamera(FName "ItR2Av1|<avatar>" or "ItR2Av1|-" for off). On a
+--     host without the mod the engine only sets the sender's camera style to that name.
+--     The engine treats only Fixed, ThirdPerson, FreeCam and FirstPerson specially; any
+--     other name takes the normal camera path (measured: the view does not move).
+--   host -> clients with the mod: ClientMessage(FString "ItR2Av1|T|<id>:<avatar>|...").
+--     Only clients that sent ItR2Av1 get it; on a client without the mod it would only
+--     be a console line.
+-- Players are keyed by PlayerState.PlayerId. Names are checked (letters, digits, _ - .,
+-- at most 64), counts and rates are capped, and any error stops sending for the session.
+---------------------------------------------------------------------------------------------
+local PFX = "ItR2Av1|"
+NET.role = nil          -- "host", "client" or nil (no level)
+NET.sends, NET.sent, NET.sent_at = 0, nil, -100
+NET.table_at, NET.bcast, NET.bcast_at, NET.bcasts = nil, nil, -100, 0
+NET.mod_pcs = {}        -- host: remote PlayerController full name -> {pc, pid, at, n}
+NET.first_remote = {}   -- host: pid -> when first seen (to call it "no mod" after a while)
+NET.rx, NET.tx, NET.errors, NET.stopped = 0, 0, 0, nil
+
+local function net_fail(where, err)
+    NET.errors = NET.errors + 1
+    log("Net sync: %s failed: %s", where, tostring(err))
+    if NET.errors >= 5 and not NET.stopped then
+        NET.stopped = "stopped after 5 errors"
+        event("Net sync STOPPED for this session (5 errors; last in %s)", where)
+    end
+end
+
+-- The protocol, as pure functions (tools/net_test.lua checks them offline).
+-- PROTO_BEGIN
+local function clean_name(s)
+    s = tostring(s or "")
+    if s == "-" then return s end
+    if #s == 0 or #s > 64 or not s:match("^[%w_%-%.]+$") then return nil end
+    return s
+end
+-- A client's choice as it arrives in ServerCamera: the avatar, "-" (off), or nil (not ours / bad).
+local function parse_choice(mode)
+    if type(mode) ~= "string" or mode:sub(1, #PFX) ~= PFX then return nil end
+    return clean_name(mode:sub(#PFX + 1))
+end
+-- The host's table: "ItR2Av1|T|<id>:<avatar>|..." with "!" for a player without the mod.
+local function encode_table(by_pid, no_mod)
+    local parts = {}
+    for id, av in pairs(by_pid) do parts[#parts + 1] = id .. ":" .. av end
+    for id in pairs(no_mod) do if not by_pid[id] then parts[#parts + 1] = id .. ":!" end end
+    table.sort(parts)
+    return PFX .. "T|" .. table.concat(parts, "|")
+end
+-- Returns by_pid, no_mod, count; or nil when the text is not a table.
+local function decode_table(text)
+    if type(text) ~= "string" or text:sub(1, #PFX + 2) ~= PFX .. "T|" or #text > 4000 then return nil end
+    local t, nm, n = {}, {}, 0
+    for id, av in text:sub(#PFX + 3):gmatch("(%-?%d+):([^|]+)") do
+        n = n + 1
+        if n > 64 then break end
+        if av == "!" then nm[tonumber(id)] = true
+        else
+            av = clean_name(av)
+            if av then t[tonumber(id)] = av end
+        end
+    end
+    return t, nm, n
+end
+-- PROTO_END
+
+local function local_pc()
+    for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
+        if valid(pc) and safe(function() return pc:IsLocalController() end) == true then return pc end
+    end
+    return nil
+end
+
+local function pc_pid(pc)
+    local ps = safe(function() return pc.PlayerState end)
+    if not valid(ps) then return nil end
+    local id = safe(function() return ps:GetPlayerId() end) or safe(function() return ps.PlayerId end)
+    return type(id) == "number" and id or nil
+end
+
+local function my_choice(pc)
+    local rec = local_rec()
+    if rec then return rec.none and "-" or rec.preset end
+    local ps = safe(function() return pc.PlayerState end)
+    local name = valid(ps) and safe(function() return ps:GetPlayerName():ToString() end) or nil
+    return choice_for(name ~= "" and name or nil, true) or "-"
+end
+
+-- Host: a client with the mod sent its choice.
+local function on_server_camera(pc, mode)
+    if NET.role ~= "host" or S.net ~= "on" or NET.stopped then return end
+    if not mode or mode:sub(1, #PFX) ~= PFX then return end
+    local av = parse_choice(mode)
+    local key = pc:GetFullName()
+    local rec = NET.mod_pcs[key] or { n = 0, at = os.clock() }
+    rec.n = rec.n + 1
+    if rec.n > 120 then return end -- far more than a session needs: ignore
+    rec.pc, rec.pid = pc, pc_pid(pc)
+    NET.mod_pcs[key] = rec
+    NET.rx = NET.rx + 1
+    if not av or not rec.pid then vlog("Net sync: drop from %s (%s)", key, tostring(mode)); return end
+    if NET.by_pid[rec.pid] ~= av then
+        NET.by_pid[rec.pid] = av
+        NET.no_mod[rec.pid] = nil
+        vlog("Net sync: player #%d chose %s", rec.pid, av)
+    end
+    NET.bcast = nil -- send the table again now
+end
+
+-- Client: the host's table of everyone's choices.
+local function on_client_message(text)
+    if NET.role ~= "client" or S.net ~= "on" or NET.stopped then return end
+    local t, nm, n = decode_table(text)
+    if not t then return end
+    NET.rx = NET.rx + 1
+    NET.host_seen, NET.table_at = true, os.clock()
+    NET.by_pid, NET.no_mod = t, nm
+    vlog("Net sync: table from the host, %d players", n)
+end
+
+local function hooks()
+    local ok1, e1 = pcall(RegisterHook, "/Script/Engine.PlayerController:ServerCamera", function(ctx, mode)
+        NET.hook_sc = (NET.hook_sc or 0) + 1
+        local ok, err = pcall(function() on_server_camera(ctx:get(), mode:get():ToString()) end)
+        if not ok then net_fail("receiving a choice", err) end
+    end)
+    local ok2, e2 = pcall(RegisterHook, "/Script/Engine.PlayerController:ClientMessage", function(ctx, text)
+        NET.hook_cm = (NET.hook_cm or 0) + 1
+        local ok, err = pcall(function() on_client_message(text:get():ToString()) end)
+        if not ok then net_fail("receiving the table", err) end
+    end)
+    if not ok1 or not ok2 then
+        NET.stopped = "hooks failed"
+        log("Net sync: hooks failed (%s / %s): sync off this session", tostring(e1), tostring(e2))
+    end
+end
+hooks()
+
+local function net_tick()
+    if S.net ~= "on" or NET.stopped then return end
+    local pc = local_pc()
+    if not pc then NET.role = nil; return end
+    local role = safe(function() return pc:HasAuthority() end) and "host" or "client"
+    if role ~= NET.role then
+        NET.role = role
+        NET.sends, NET.sent, NET.host_seen, NET.table_at, NET.bcasts = 0, nil, false, nil, 0
+        NET.by_pid, NET.no_mod, NET.mod_pcs, NET.first_remote = {}, {}, {}, {}
+        vlog("Net sync: this PC is the %s", role)
+    end
+    local now = os.clock()
+    local mine = my_choice(pc)
+    local mypid = pc_pid(pc)
+    if role == "client" then
+        local acked = mypid and NET.by_pid[mypid] == mine
+        local gap = NET.host_seen and 3 or (NET.sends < 6 and 3 or 15)
+        if not acked and (mine ~= NET.sent or now - NET.sent_at >= gap) and NET.sends < 100 then
+            local ok, err = pcall(function() pc:ServerCamera(FName(PFX .. mine)) end)
+            if not ok then net_fail("sending your choice", err); return end
+            NET.sends, NET.sent, NET.sent_at, NET.tx = NET.sends + 1, mine, now, NET.tx + 1
+            vlog("Net sync: sent your choice %s (%d)", mine, NET.sends)
+        end
+        return
+    end
+    -- Host: own choice, players without the mod, and the table to clients with it.
+    if mypid then NET.by_pid[mypid] = mine end
+    local remote = {}
+    for _, p in ipairs(FindAllOf("PlayerController") or {}) do
+        if valid(p) and p ~= pc then
+            local id = pc_pid(p)
+            if id then
+                remote[id] = true
+                NET.first_remote[id] = NET.first_remote[id] or now
+                local has = false
+                for _, r in pairs(NET.mod_pcs) do if r.pid == id then has = true end end
+                NET.no_mod[id] = (not has and now - NET.first_remote[id] > 20) or nil
+            end
+        end
+    end
+    for id in pairs(NET.by_pid) do if id ~= mypid and not remote[id] then NET.by_pid[id] = nil end end
+    local text = encode_table(NET.by_pid, NET.no_mod)
+    if text ~= NET.bcast or now - NET.bcast_at >= 10 then
+        for key, r in pairs(NET.mod_pcs) do
+            if not valid(r.pc) or not remote[r.pid] then
+                NET.mod_pcs[key] = nil
+            elseif NET.bcasts < 2000 then
+                local ok, err = pcall(function() r.pc:ClientMessage(text, FName("ItR2Av"), 0.0) end)
+                if not ok then net_fail("sending the table", err); return end
+                NET.tx, NET.bcasts = NET.tx + 1, NET.bcasts + 1
+            end
+        end
+        NET.bcast, NET.bcast_at = text, now
+    end
+end
+
+M.net_line = function()
+    if S.net ~= "on" then return "off (settings.txt)" end
+    if NET.stopped then return "STOPPED (" .. NET.stopped .. ")" end
+    if not NET.role then return "waiting for a level" end
+    if NET.role == "host" then
+        local n = 0
+        for _ in pairs(NET.mod_pcs) do n = n + 1 end
+        return string.format("you host; %d other player%s with the mod", n, n == 1 and "" or "s")
+    end
+    if NET.host_seen then return "synced through the host" end
+    if NET.sends >= 6 then return "no answer: the host may not have the mod (avatars.txt is used)" end
+    return "asking the host"
+end
+M.net = NET
+M.net_tick = net_tick
+-- NET_END
+
 local function panel_lines()
     local lines = { NAME .. " " .. VERSION }
     local rec = local_rec()
@@ -621,9 +898,14 @@ local function panel_lines()
     end
     lines[#lines + 1] = "You: " .. you
     lines[#lines + 1] = "F2 next avatar   F3 avatar on/off   T-pose 1.5 s: rebuild"
+    lines[#lines + 1] = "Net: " .. M.net_line()
     for _, r in pairs(APPLIED) do
         if not r.is_local and valid(r.pawn) then
-            lines[#lines + 1] = (r.player or "Player (name not known yet)") .. ": " .. (r.none and (r.why or "normal body") or r.preset)
+            local what
+            if r.none then what = r.why or "normal body"
+            elseif r.src == "sync" then what = r.preset .. " (their choice)"
+            else what = r.preset .. (r.src and (" (" .. r.src .. ")") or "") end
+            lines[#lines + 1] = (r.player or "Player (name not known yet)") .. ": " .. what
         end
     end
     if #PRESET_NAMES == 0 then lines[#lines + 1] = "! no avatars listed in avatars.txt" end
@@ -712,7 +994,7 @@ local function write_status()
     out[#out + 1] = ""
     out[#out + 1] = "## Settings"
     out[#out + 1] = ""
-    for _, k in ipairs({ "avatar", "enabled", "overlay", "first_person_body", "hide_head", "tpose_rebind", "log_verbose" }) do
+    for _, k in ipairs({ "avatar", "enabled", "overlay", "first_person_body", "hide_head", "tpose_rebind", "net", "log_verbose" }) do
         out[#out + 1] = string.format("- %s = %s", k, tostring(S[k]))
     end
     out[#out + 1] = "- avatars in avatars.txt: " .. (#PRESET_NAMES > 0 and table.concat(PRESET_NAMES, ", ") or "none")
@@ -779,6 +1061,7 @@ LoopAsync(250, function()
             if rebuild_at and os.clock() >= rebuild_at then rebuild_at = nil; watch_pawns() end
             if tick % 8 == 4 then poll_files() end
             watch_tpose(now, local_rec())
+            if tick % 4 == 2 then local ok2, e2 = pcall(net_tick); if not ok2 then log("Net sync: tick error: %s", tostring(e2)) end end
             if tick % 4 == 0 then panel_update() end
             if tick % 20 == 0 then write_status() end
         end)

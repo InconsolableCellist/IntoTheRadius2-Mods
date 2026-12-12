@@ -10,8 +10,10 @@
 local M = ...
 local log, safe, valid, get_asset, comp_named = M.log, M.safe, M.valid, M.get_asset, M.comp_named
 local cfg = {}
+-- The second game copy (C:\dev\itr2-mod\game2, the network test client) has its own file.
+local CLIENT = M.MODDIR:lower():find("\\game2\\", 1, true) ~= nil
 do
-    local f = io.open([[C:\dev\itr2-mod\control\avatar.txt]], "r")
+    local f = io.open(CLIENT and [[C:\dev\itr2-mod\control\avatar-client.txt]] or [[C:\dev\itr2-mod\control\avatar.txt]], "r")
     if f then
         for line in f:lines() do
             local k, v = line:match("^%s*([^=]-)%s*=%s*(.-)%s*$")
@@ -20,7 +22,7 @@ do
         f:close()
     end
 end
-log("harness: started")
+log("harness: started%s", CLIENT and " (network test client copy)" or "")
 local function apply(p, is_local, name) return M.apply(p, is_local, name) end
 
 local DELAY = tonumber(cfg.delay or "10") or 10
@@ -143,7 +145,10 @@ local shots_done, next_shot = 0, 0
 local move_step = 0
 
 local function find_pawn()
-    local pc = FindFirstOf("PlayerController")
+    local pc = nil
+    for _, c in ipairs(FindAllOf("PlayerController") or {}) do
+        if valid(c) and safe(function() return c:IsLocalController() end) == true then pc = c; break end
+    end
     if not valid(pc) or not valid(pc.Pawn) then return nil end
     return pc.Pawn
 end
@@ -654,7 +659,7 @@ LoopAsync(1000, function()
                 local w = safe(function() return FindFirstOf("World") end)
                 log("t=%d world %s pawn %s", t, valid(w) and w:GetFullName() or "nil", valid(p) and p:GetClass():GetFullName() or "nil")
             end
-            if valid(p) then
+            if valid(p) and (not state.relisten_at or os.time() - state.relisten_at > 8) then
                 local cn = p:GetClass():GetFName():ToString()
                 if cn:find("Gameplay") then
                     state.phase = "wait"; state.pawn_at = os.time(); pawn = p
@@ -664,11 +669,12 @@ LoopAsync(1000, function()
                     state.opened = true
                     local gds = FindFirstOf("RadiusGameDataSubsystem")
                     local prof = tonumber(cfg.continue_profile) or 0
-                    local ok = safe(function() return gds:Continue(prof, true) end)
-                    log("Continue(profile %d, single) -> %s", prof, tostring(ok))
+                    local single = cfg.coop ~= "1"
+                    local ok = safe(function() return gds:Continue(prof, single) end)
+                    log("Continue(profile %d, %s) -> %s", prof, single and "single" or "coop", tostring(ok))
                     if ok ~= true then
-                        ok = safe(function() return gds:Continue(prof + 1, true) end)
-                        log("Continue(profile %d, single) -> %s", prof + 1, tostring(ok))
+                        ok = safe(function() return gds:Continue(prof + 1, single) end)
+                        log("Continue(profile %d, %s) -> %s", prof + 1, single and "single" or "coop", tostring(ok))
                     end
                 elseif cfg.spawn_pawn == "1" and not state.opened and t >= 12 then
                     -- No save-free way into a gameplay level: spawn the gameplay
@@ -751,6 +757,17 @@ LoopAsync(1000, function()
                     state.ready_at = os.time()
                     log("LEVEL READY %ds after pawn", os.time() - state.pawn_at)
                 end
+            end
+            if valid(pawn) and ready and os.time() - (state.ready_at or state.pawn_at) >= DELAY and cfg.relisten == "1" and not state.relistened then
+                -- Network test host: the save is loaded (single player); open the same
+                -- level again as a listen server so the client copy can join.
+                state.relistened = true; state.relisten_at = os.time()
+                local w = FindFirstOf("World")
+                local lvl = w:GetOuter():GetFName():ToString()
+                log("relisten: open %s?listen", lvl)
+                console("open " .. lvl .. "?listen")
+                state.phase = "menu"; state.ready_at = nil; pawn = nil
+                return
             end
             if valid(pawn) and ready and os.time() - (state.ready_at or state.pawn_at) >= DELAY then
                 state.phase = "run"; state.run_at = os.time()
@@ -903,6 +920,89 @@ if cfg.script == "1" then
             at(51, "panel shot after rebuild", function() eshot("h"); pcall(third_person_shot, 14) end)
             at(53, "restore avatars.txt", function() if av_orig then local f = io.open(AV, "w"); f:write(av_orig); f:close() end end)
             at(56, "quit", function() console("quit") end)
+        end)
+        return false
+    end)
+end
+
+
+-- Single-PC check of the network sync carriers (nettest=1): the hooks fire, and what
+-- ServerCamera does to the camera style and to the view.
+if cfg.nettest == "1" then
+    local done = {}
+    local function at(t, key, fn)
+        if done[key] or not state.run_at or os.time() - state.run_at < t then return end
+        done[key] = true
+        local ok, err = pcall(fn)
+        log("nettest +%ds %s%s", t, key, ok and "" or (": FAILED " .. tostring(err)))
+    end
+    local function cam(tag)
+        local pc = FindFirstOf("PlayerController")
+        local cm = pc.PlayerCameraManager
+        local l = cm:GetCameraLocation()
+        local r = cm:GetCameraRotation()
+        local c = comp_named(pawn, "VR Replicated Camera")
+        local cl = valid(c) and c:K2_GetComponentLocation() or { X = 0, Y = 0, Z = 0 }
+        log("nettest %s: role %s, echoes %s, view (%.1f %.1f %.1f) rot (%.1f %.1f), camera comp (%.1f %.1f %.1f), hooks sc %s cm %s",
+            tag, tostring(M.net.role), tostring(M.net.echoes), l.X, l.Y, l.Z, r.Pitch, r.Yaw, cl.X, cl.Y, cl.Z,
+            tostring(M.net.hook_sc), tostring(M.net.hook_cm))
+    end
+    LoopAsync(500, function()
+        ExecuteInGameThread(function()
+            if state.phase ~= "run" then return end
+            at(3, "before", function() cam("before") end)
+            at(4, "ServerCamera", function() FindFirstOf("PlayerController"):ServerCamera(FName("ItR2Av1|VoltexRex")) end)
+            at(5, "after ServerCamera", function() cam("after ServerCamera") end)
+            at(6, "ClientMessage", function() FindFirstOf("PlayerController"):ClientMessage("ItR2Av1|T|1:Rex", FName("ItR2Av"), 0.0) end)
+            at(7, "after ClientMessage", function() cam("after ClientMessage") end)
+            at(8, "style ThirdPerson (control: a known style does move the view)", function() FindFirstOf("PlayerController"):ClientSetCameraMode(FName("ThirdPerson")) end)
+            at(9, "after ThirdPerson", function() cam("after ThirdPerson") end)
+            at(10, "style Default", function() FindFirstOf("PlayerController"):ClientSetCameraMode(FName("Default")); cam("after Default") end)
+            at(11, "quit", function() console("quit") end)
+        end)
+        return false
+    end)
+end
+
+
+-- Two-instance network test (netscript=1). The host (game copy) loads the save as co-op;
+-- the client (game2 copy) opens the host's address (open_level=127.0.0.1). Each logs
+-- its panel every 4 s; the client changes its avatar with F2/F3, the host with F2.
+if cfg.netscript == "1" then
+    local done = {}
+    local last_panel = nil
+    local function at(t, key, fn)
+        if done[key] or not state.run_at or os.time() - state.run_at < t then return end
+        done[key] = true
+        local ok, err = pcall(fn)
+        log("netscript +%ds %s%s", t, key, ok and "" or (": FAILED " .. tostring(err)))
+    end
+    local steps = CLIENT and {
+        { 20, "F2", function() M.on_f2() end },
+        { 32, "F3 (off)", function() M.on_f3() end },
+        { 44, "F3 (on)", function() M.on_f3() end },
+        { tonumber(cfg.net_quit or "75"), "quit", function() console("quit") end },
+    } or {
+        { tonumber(cfg.net_f2 or "56"), "F2 (host)", function() M.on_f2() end },
+        { tonumber(cfg.net_quit or "95"), "quit", function() console("quit") end },
+    }
+    LoopAsync(1000, function()
+        ExecuteInGameThread(function()
+            if state.phase ~= "run" then return end
+            local t = os.time() - state.run_at
+            if t % 4 == 0 then
+                local txt = table.concat(M.panel_lines(), " | ")
+                if txt ~= last_panel then
+                    last_panel = txt
+                    log("netscript panel +%ds: %s", t, txt)
+                end
+                local n = M.net
+                if t % 12 == 0 then
+                    log("netscript net +%ds: role %s, tx %d, rx %d, hooks sc %s cm %s, errors %d", t, tostring(n.role), n.tx, n.rx,
+                        tostring(n.hook_sc), tostring(n.hook_cm), n.errors)
+                end
+            end
+            for _, st in ipairs(steps) do at(st[1], st[2], st[3]) end
         end)
         return false
     end)
