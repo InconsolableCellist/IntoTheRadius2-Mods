@@ -26,7 +26,8 @@ local function read_cfg(path)
     local f = io.open(path, "r")
     if not f then return false end
     for line in f:lines() do
-        local k, v = line:match("^%s*([%w_%.%-]+)%s*=%s*(.-)%s*$")
+        -- The key is everything before the first "=", so Steam names with spaces work.
+        local k, v = line:match("^%s*([^=]-)%s*=%s*(.-)%s*$")
         if k and not line:match("^%s*#") then cfg[k] = v; log("config %s=%s", k, v) end
     end
     f:close()
@@ -271,7 +272,13 @@ end
 -- unowned = <preset> is for pawns with no PlayerState (the solo stand-in test).
 local function preset_for(player_name, is_local)
     local choice
-    if player_name then choice = cfg["player." .. player_name] end
+    if player_name then
+        choice = cfg["player." .. player_name]
+        if not choice then -- then without regard to case
+            local want = ("player." .. player_name):lower()
+            for k, v in pairs(cfg) do if k:lower() == want then choice = v end end
+        end
+    end
     if not choice and is_local and PRESETS.config then choice = "config" end
     if not choice and not player_name then choice = cfg.unowned end
     choice = choice or cfg.default or "none"
@@ -787,6 +794,9 @@ local function gear_shots(idx, who, tag)
 end
 
 local function third_person_shot(idx)
+    -- The watcher, not setup, dresses the pawn when attach is not set (as in real play).
+    local rec = valid(pawn) and APPLIED[pawn:GetFullName()]
+    if rec and not rec.none then avatar_comp, avatar_fp = rec.comp, rec.fp end
     pcall(report, idx)
     if cfg.engine_shot == "1" then
         -- The engine's own screenshot of the game viewport (written by the game, not a desktop capture).
@@ -921,9 +931,10 @@ LoopAsync(1000, function()
                 end
             end
         end
-        if (state.phase == "wait" or state.phase == "run") and cfg.close_menu ~= "0" then
-            -- The game opens its in-game menu when the flat window loses focus (or no
-            -- headset is worn); the menu darkens the world and hides the player.
+        if (state.phase == "wait" or state.phase == "run") and cfg.close_menu == "1" then
+            -- Test runs only (close_menu=1): the game opens its in-game menu when the
+            -- flat window loses focus (or no headset is worn); the menu darkens the
+            -- world and hides the player. In real play the menu must stay usable.
             local ims = FindFirstOf("RadiusIngameMenuSubsystem")
             local open = valid(ims) and safe(function() return ims:IsInIngameMenu() end)
             if open == true then
