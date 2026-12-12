@@ -179,6 +179,7 @@ def flip_m(m):
 
 
 def main():
+    sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
     src, dst = sys.argv[1], sys.argv[2]
     f = read(src)
     nodes = f["nodes"]
@@ -204,10 +205,37 @@ def main():
         gl["accessors"].append(a)
         return len(gl["accessors"]) - 1
 
+    # One bind pose for every renderer: the file's node pose. Unity bind poses
+    # can differ per renderer (the Rex body's did), and an importer can only
+    # keep one per bone. With --retarget the binds are then re-expressed
+    # against the game skeleton, and humanoid bones take the game's names.
+    import rig
+    wu = rig.unity_worlds(nodes)
+    rename = {}
+    if "--retarget" in sys.argv:
+        body = rig.read_body_skeleton(sys.argv[sys.argv.index("--retarget") + 1])
+        we, rename = rig.retarget(nodes, f["humanoid"], wu, body)
+        taken = set(body)
+        for i, n in enumerate(nodes):
+            if i not in rename and n["name"] in taken:
+                rename[i] = n["name"] + "_av"  # never let an unmapped bone catch a game bone's pose
+    else:
+        we = [rig.conj(rig.U2E, m) for m in wu]
+    wg = [rig.conj(rig.E2G, m) for m in we]
+    # The importer builds the skeleton from the joints' local transforms and
+    # drops non-joint ancestors (the Armature's -90 degree X rotation turned
+    # the whole skeleton on its back), so make the skeleton root's ancestors
+    # identity: then the root's local transform is its world transform.
+    a = f["humanoid"].get("Hips", 0)
+    a = nodes[a]["parent"] if a is not None and a >= 0 else -1
+    while a >= 0:
+        wg[a] = rig.ident()
+        a = nodes[a]["parent"]
     children = {}
     for i, n in enumerate(nodes):
-        gn = {"name": n["name"], "translation": [-n["pos"][0], n["pos"][1], n["pos"][2]],
-              "rotation": flip_q(n["rot"]), "scale": n["scale"]}
+        local = wg[i] if n["parent"] < 0 else rig.mul(rig.inv(wg[n["parent"]]), wg[i])
+        t, q, sc = rig.decompose(local)
+        gn = {"name": rename.get(i, n["name"]), "translation": t, "rotation": q, "scale": sc}
         gl["nodes"].append(gn)
         if n["parent"] >= 0:
             children.setdefault(n["parent"], []).append(i)
@@ -247,13 +275,43 @@ def main():
     for ri, r in enumerate(f["renderers"]):
         m = f["meshes"][r["mesh"]]
         vc = m["vc"]
-        P = array("f", m["pos"]);
+        P = array("f", m["pos"])
+        N = array("f", m["nrm"]) if m["nrm"] else None
+        skinned = r["skinned"] and m["bi"] is not None and m["bind"] is not None
+        if skinned:
+            # Bake to the node pose: v_world = sum_k w_k * (W[joint_k] * bind_k) * v
+            nb = len(m["bind"]) // 16
+            fallback = r["root"] if r["root"] >= 0 else 0
+            joints = [b if (b is not None and b >= 0) else fallback for b in (r["bones"] + [fallback] * nb)[:nb]]
+            Mk = []
+            for b in range(nb):
+                bm = m["bind"][b * 16:(b + 1) * 16]
+                Mk.append(rig.mul(wu[joints[b]], [bm[0:4], bm[4:8], bm[8:12], bm[12:16]]))
+            for v in range(vc):
+                x, y, z = P[v * 3], P[v * 3 + 1], P[v * 3 + 2]
+                nx, ny, nz = (N[v * 3], N[v * 3 + 1], N[v * 3 + 2]) if N else (0, 0, 0)
+                ox = oy = oz = onx = ony = onz = 0.0; tot = 0.0
+                for k in range(4):
+                    w = m["bw"][v * 4 + k]; bi = m["bi"][v * 4 + k]
+                    if w > 0 and 0 <= bi < nb:
+                        M = Mk[bi]
+                        ox += w * (M[0][0] * x + M[0][1] * y + M[0][2] * z + M[0][3])
+                        oy += w * (M[1][0] * x + M[1][1] * y + M[1][2] * z + M[1][3])
+                        oz += w * (M[2][0] * x + M[2][1] * y + M[2][2] * z + M[2][3])
+                        onx += w * (M[0][0] * nx + M[0][1] * ny + M[0][2] * nz)
+                        ony += w * (M[1][0] * nx + M[1][1] * ny + M[1][2] * nz)
+                        onz += w * (M[2][0] * nx + M[2][1] * ny + M[2][2] * nz)
+                        tot += w
+                if tot > 0:
+                    P[v * 3], P[v * 3 + 1], P[v * 3 + 2] = ox / tot, oy / tot, oz / tot
+                    if N:
+                        ln = (onx * onx + ony * ony + onz * onz) ** 0.5 or 1.0
+                        N[v * 3], N[v * 3 + 1], N[v * 3 + 2] = onx / ln, ony / ln, onz / ln
         for v in range(vc):
             P[v * 3] = -P[v * 3]
         mn = [min(P[k::3]) for k in range(3)]; mx = [max(P[k::3]) for k in range(3)]
         attrs = {"POSITION": acc(P.tobytes(), 5126, vc, "VEC3", 34962, mn, mx)}
-        if m["nrm"]:
-            N = array("f", m["nrm"])
+        if N:
             for v in range(vc):
                 N[v * 3] = -N[v * 3]
             attrs["NORMAL"] = acc(N.tobytes(), 5126, vc, "VEC3", 34962)
@@ -264,13 +322,11 @@ def main():
                 U[v * 2] = data[v * dim]; U[v * 2 + 1] = 1.0 - data[v * dim + 1]
             attrs["TEXCOORD_0"] = acc(U.tobytes(), 5126, vc, "VEC2", 34962)
         skin = None
-        if r["skinned"] and m["bi"] is not None and m["bind"] is not None:
-            nb = len(m["bind"]) // 16
-            fallback = r["root"] if r["root"] >= 0 else 0
-            joints = [b if (b is not None and b >= 0) else fallback for b in (r["bones"] + [fallback] * nb)[:nb]]
+        if skinned:
             ibm = array("f")
             for b in range(nb):
-                ibm.extend(flip_m(m["bind"][b * 16:(b + 1) * 16]))
+                im = rig.inv(wg[joints[b]])
+                ibm.extend([im[i][j] for j in range(4) for i in range(4)])  # column-major
             gl["skins"].append({"name": r["name"] + "_skin", "joints": joints, "inverseBindMatrices": acc(ibm.tobytes(), 5126, nb, "MAT4")})
             skin = len(gl["skins"]) - 1
             J = array("H", [0] * (vc * 4)); W = array("f", [0.0] * (vc * 4))
