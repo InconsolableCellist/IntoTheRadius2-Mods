@@ -34,7 +34,13 @@ local function read_cfg(path)
     return true
 end
 log("mod folder %s; avatars.txt %s", MODDIR, tostring(read_cfg(MODDIR .. "avatars.txt")))
-read_cfg([[C:\dev\itr2-mod\control\avatar.txt]])
+-- The harness file is only for the dev game copy; a real install must never read it
+-- (on the dev PC it once made a real VR session run a test and quit).
+if MODDIR:lower():find("itr2-mod", 1, true) then
+    read_cfg([[C:\dev\itr2-mod\control\avatar.txt]])
+else
+    log("real install: dev harness file ignored")
+end
 local DELAY = tonumber(cfg.delay or "10") or 10
 local QUIT_AFTER = tonumber(cfg.quit_after or "0") or 0
 local SHOTS = tonumber(cfg.shots or "0") or 0
