@@ -84,6 +84,7 @@ local function yaw_quat(yaw_deg)
 end
 
 local stats = {}
+local probe_actor = nil -- set by build(), read by capture()
 
 local function build()
     local t0 = os.clock()
@@ -110,7 +111,8 @@ local function build()
         local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
         local la = gs:BeginDeferredActorSpawnFromClass(pc, lc, lxf, 1, nil, 0)
         gs:FinishSpawningActor(la, lxf, 0)
-        la.PointLightComponent:SetIntensity(50000)
+        la.PointLightComponent:SetMobility(2) -- Movable, so it lights at run time
+        la.PointLightComponent:SetIntensity(5000)
         la.PointLightComponent:SetAttenuationRadius(1000)
         log("light %s", la:GetFullName())
     end)
@@ -121,6 +123,14 @@ local function build()
     local pmc = actor:AddComponentByClass(pmc_class, false, ident, false)
     if not valid(pmc) then log("AddComponentByClass failed"); return false end
     log("component %s", pmc:GetFullName())
+    -- A bare AActor has no root when spawned, so the spawn transform was
+    -- dropped and the new component (now the root) sits at the world origin.
+    -- Move the actor now that it has a root.
+    safe(function()
+        actor:K2_SetActorLocationAndRotation(spot, { Pitch = 0, Yaw = camRot.Yaw + 180, Roll = 0 }, false, {}, true)
+    end)
+    local al = safe(function() return actor:K2_GetActorLocation() end)
+    if al then log("actor now at (%.1f, %.1f, %.1f)", al.X, al.Y, al.Z) end
 
     -- Section 0: one triangle, 1 m wide, 1.5 m up, both windings so it shows from either side.
     local tv = { { X = 0, Y = -50, Z = 150 }, { X = 0, Y = 50, Z = 150 }, { X = 0, Y = 0, Z = 250 } }
@@ -192,7 +202,19 @@ local function build()
             end
         end
         stats.verts, stats.tris = totalV, totalT
-        log("component visible=%s hiddenInGame=%s", tostring(safe(function() return pmc:IsVisible() end)), tostring(safe(function() return pmc.bHiddenInGame end)))
+        if cfg.material and cfg.material ~= "" then
+        local mat = safe(function() return StaticFindObject(cfg.material) end)
+        if not valid(mat) then
+            local pkg, an = cfg.material:match("^(.-)%.([^./]+)$")
+            local arh = StaticFindObject("/Script/AssetRegistry.Default__AssetRegistryHelpers")
+            mat = safe(function() return arh:GetAsset({ PackageName = FName(pkg, EFindName.FNAME_Add), AssetName = FName(an, EFindName.FNAME_Add) }) end)
+        end
+        log("material %s -> %s", cfg.material, valid(mat) and mat:GetFullName() or "nil")
+        if valid(mat) then
+            for i = 0, section - 1 do safe(function() pmc:SetMaterial(i, mat) end) end
+        end
+    end
+    log("component visible=%s hiddenInGame=%s", tostring(safe(function() return pmc:IsVisible() end)), tostring(safe(function() return pmc.bHiddenInGame end)))
     log("avatar built: %d sections, %d verts, %d tris; engine reports %d sections", section - 1, totalV, totalT, pmc:GetNumSections())
         if cfg.update_test == "1" and biggest then
             -- One full position update of the biggest section: the per-frame cost a
@@ -207,7 +229,14 @@ local function build()
     if cfg.pakmesh and cfg.pakmesh ~= "" then
         -- A skeletal mesh cooked by the headless editor pipeline, mounted from ~mods.
         local t1 = os.clock()
-        local skm = safe(function() return LoadAsset(cfg.pakmesh) end)
+        -- UE4SS's LoadAsset only finds assets the game's AssetRegistry knows,
+        -- and a mod pak's assets are not in it. FAssetData::GetAsset loads by
+        -- path regardless (the trick BPModLoaderMod uses).
+        local pkg, an = cfg.pakmesh:match("^(.-)%.([^./]+)$")
+        local arh = StaticFindObject("/Script/AssetRegistry.Default__AssetRegistryHelpers")
+        local skm = safe(function()
+            return arh:GetAsset({ PackageName = FName(pkg, EFindName.FNAME_Add), AssetName = FName(an, EFindName.FNAME_Add) })
+        end)
         log("pak mesh %s -> %s (%.3fs)", cfg.pakmesh, valid(skm) and skm:GetFullName() or "nil", os.clock() - t1)
         if valid(skm) then
             local skc_class = StaticFindObject("/Script/Engine.SkeletalMeshComponent")
@@ -246,10 +275,6 @@ local function interchange_import(path, dest)
     local sd = cdo:CreateSourceData(path)
     log("interchange: source data %s", valid(sd) and sd:GetFullName() or "nil")
     if not valid(sd) then return end
-    local can = safe(function() return mgr:CanTranslateSourceData(sd) end)
-    log("interchange: CanTranslateSourceData = %s", tostring(can))
-    local ok = safe(function() return mgr:ImportAsset(dest, sd, { bIsAutomated = true }) end)
-    log("interchange: ImportAsset returned %s", tostring(ok))
     local ok2 = safe(function() return mgr:ImportScene(dest .. "Scene", sd, { bIsAutomated = true }) end)
     log("interchange: ImportScene returned %s", tostring(ok2))
 end
@@ -276,8 +301,7 @@ end
 -- In-engine capture for verification without the desktop or a headset: a
 -- SceneCapture2D at the player camera renders into a render target, which
 -- KismetRenderingLibrary writes out as an image file.
-local probe_actor = nil
-local function capture(filename, only)
+local function capture(filename, only, source)
     local pc = FindFirstOf("PlayerController")
     local cam = pc.PlayerCameraManager
     local loc, rot = cam:GetCameraLocation(), cam:GetCameraRotation()
@@ -293,7 +317,7 @@ local function capture(filename, only)
     local cc = a.CaptureComponent2D
     cc.bCaptureEveryFrame = false
     cc.bCaptureOnMovement = false
-    cc.CaptureSource = 2 -- SCS_FinalColorLDR
+    cc.CaptureSource = source or 2 -- 2 SCS_FinalColorLDR, 7 SCS_BaseColor (no lighting)
     cc.FOVAngle = 90
     cc.TextureTarget = rt
     if only and valid(probe_actor) then
@@ -342,6 +366,8 @@ LoopAsync(1000, function()
             if not ok then log("capture failed: %s", tostring(err)) end
             ok, err = pcall(capture, (cfg.shotname or "probe") .. "-only.png", true)
             if not ok then log("capture (only) failed: %s", tostring(err)) end
+            ok, err = pcall(capture, (cfg.shotname or "probe") .. "-only-basecolor.png", true, 7)
+            if not ok then log("capture (basecolor) failed: %s", tostring(err)) end
         end)
     end
     if QUIT_AFTER > 0 and t >= QUIT_AFTER and not quitting then

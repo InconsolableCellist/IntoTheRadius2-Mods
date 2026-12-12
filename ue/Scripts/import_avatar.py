@@ -31,7 +31,9 @@ def ensure_label():
     rules.set_editor_property("chunk_id", 100)
     rules.set_editor_property("priority", 100)
     rules.set_editor_property("cook_rule", unreal.PrimaryAssetCookRule.ALWAYS_COOK)
-    rules.set_editor_property("apply_recursively", True)
+    # Not recursive: dependencies outside our folder (the Interchange glTF
+    # materials) are already in the game and must not be overridden by our pak.
+    rules.set_editor_property("apply_recursively", False)
     label.set_editor_property("rules", rules)
     label.set_editor_property("label_assets_in_my_directory", True)
     unreal.EditorAssetLibrary.save_loaded_asset(label)
@@ -59,6 +61,9 @@ def import_glb(filename, name):
 
 def main():
     args = sys.argv[1:]
+    if args[:1] == ["--label-only"]:
+        ensure_label()
+        return
     if len(args) < 2:
         log("usage: import_avatar.py <file.glb> <Name>")
         return
