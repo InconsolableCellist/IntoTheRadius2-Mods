@@ -1,0 +1,18 @@
+# Never commit anything from the game: dumps, headers generated from it, paks, binaries, logs.
+*.log
+*.dmp
+*.pak
+*.utoc
+*.ucas
+*.uasset
+*.uexp
+*.ubulk
+*.dll
+*.exe
+*.pdb
+*.png
+*.navatar
+CXXHeaderDump/
+UHTHeaderDump/
+ObjectDump*/
+shared/types/
