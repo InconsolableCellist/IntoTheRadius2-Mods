@@ -1,0 +1,19 @@
+# Gear fit for RexFTSPSlessmaterialslots (tools/navatar_to_gltf.py --fit). The vest, its shoulder
+# straps and the pouches sit on the game body's shell; the avatar is deeper in
+# the chest and belly, so that skin is pulled in towards the spine, and other
+# players can see (and grab from) the plate carrier. Measured with
+# tools/gear_visibility.py on gearfit=1 captures.
+#
+# torso|hips <side> <up> <forward>: scale the skin of every bone under the
+#   humanoid Spine/Chest/UpperChest (torso) or Hips (hips) about that joint.
+# shrink <bone> <side> <up> <forward>: the same for one bone, about its own joint.
+torso 0.88 1.0 0.50
+hips  0.92 1.0 0.70
+shrink Belly     0.80 1.0 0.40
+shrink Breast_L  0.70 0.9 0.35
+shrink Breast_R  0.70 0.9 0.35
+shrink clavicle_l 1.0 1.0 0.75
+shrink clavicle_r 1.0 1.0 0.75
+# lean <bone> <degrees back>: tilt the bone back in the retarget pose (build_retarget.py).
+lean spine_02 8
+lean spine_03 8

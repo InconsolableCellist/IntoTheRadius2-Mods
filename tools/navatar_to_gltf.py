@@ -294,6 +294,54 @@ def main():
         merged_skin = 0
         print(f"merging {sum(1 for r in f['renderers'] if r['skinned'])} skinned renderers into one skin of {len(nodes)} joints")
 
+    # Gear fit (--fit <file>): avatars are broader in the chest and belly than
+    # the game body, and the vest and pouches sit on the game body's shell, so
+    # the avatar's torso would cover them. Each line
+    #   shrink <bone> <side> <up> <forward>
+    # scales the skin a bone carries about that bone's joint, weighted by the
+    # vertex's weight on it (in the body's own axes). Bone names are the
+    # avatar's (or the game's, for mapped humanoid bones).
+    fit, fit_region = {}, {}
+    if "--fit" in sys.argv:
+        for line in open(sys.argv[sys.argv.index("--fit") + 1], encoding="utf-8"):
+            p_ = line.split("#")[0].split()
+            if len(p_) == 5 and p_[0] == "shrink":
+                fit[p_[1]] = [float(x) for x in p_[2:5]]
+            elif len(p_) == 4 and p_[0] in ("torso", "hips"):
+                fit_region[p_[0]] = [float(x) for x in p_[1:4]]
+    fit_joint = {}
+    # Region lines, which need no bone names (avatars carry chest skin on
+    # corrective, outfit and fluff bones of their own):
+    #   torso <side> <up> <forward>   every bone whose nearest humanoid ancestor
+    #       (itself included) is Spine, Chest or UpperChest, about that joint;
+    #   hips  <side> <up> <forward>   the same for Hips (belly, belt line).
+    # Shoulders, arms, neck and legs have their own humanoid bones, so they are left out.
+    if fit_region:
+        hum_of = {j: h for h, j in f["humanoid"].items() if j is not None and j >= 0}
+        region = {"Spine": "torso", "Chest": "torso", "UpperChest": "torso", "Hips": "hips"}
+        for i in range(len(nodes)):
+            a = i
+            while a >= 0 and a not in hum_of:
+                a = nodes[a]["parent"]
+            if a >= 0 and region.get(hum_of[a]) in fit_region:
+                fit_joint[i] = ((wu[a][0][3], wu[a][1][3], wu[a][2][3]), tuple(fit_region[region[hum_of[a]]]))
+        print(f"fit: regions {fit_region} cover {len(fit_joint)} bones")
+    if fit:
+        hum = f["humanoid"]
+        # Body axes in Unity world: up is +Y; forward from the feet to the toes.
+        fz = 1.0
+        if hum.get("LeftFoot") is not None and hum.get("LeftToes") is not None:
+            fz = 1.0 if wu[hum["LeftToes"]][2][3] > wu[hum["LeftFoot"]][2][3] else -1.0
+        for i, n in enumerate(nodes):
+            for nm in (n["name"], rename.get(i)):
+                if nm in fit:
+                    sx, sy, sz = fit[nm]
+                    fit_joint[i] = ((wu[i][0][3], wu[i][1][3], wu[i][2][3]), (sx, sy, sz))
+                    print(f"fit: shrink {nm} (node {i}) side {sx} up {sy} forward {sz}, forward is {'+' if fz > 0 else '-'}Z")
+        missing = set(fit) - {nodes[i]["name"] for i in fit_joint} - {rename.get(i) for i in fit_joint}
+        if missing:
+            print(f"fit: no such bones: {sorted(missing)}")
+
     for ri, r in enumerate(f["renderers"]):
         m = f["meshes"][r["mesh"]]
         vc = m["vc"]
@@ -326,6 +374,16 @@ def main():
                         tot += w
                 if tot > 0:
                     P[v * 3], P[v * 3 + 1], P[v * 3 + 2] = ox / tot, oy / tot, oz / tot
+                    if fit_joint:
+                        px, py, pz = P[v * 3], P[v * 3 + 1], P[v * 3 + 2]
+                        dx = dy = dz = 0.0
+                        for k in range(4):
+                            w = m["bw"][v * 4 + k]; bi = m["bi"][v * 4 + k]
+                            if w > 0 and 0 <= bi < nb and joints[bi] in fit_joint:
+                                (jx, jy, jz), (sx, sy, sz) = fit_joint[joints[bi]]
+                                w /= tot
+                                dx += w * (sx - 1) * (px - jx); dy += w * (sy - 1) * (py - jy); dz += w * (sz - 1) * (pz - jz)
+                        P[v * 3], P[v * 3 + 1], P[v * 3 + 2] = px + dx, py + dy, pz + dz
                     if N:
                         ln = (onx * onx + ony * ony + onz * onz) ** 0.5 or 1.0
                         N[v * 3], N[v * 3 + 1], N[v * 3 + 2] = onx / ln, ony / ln, onz / ln

@@ -19,6 +19,8 @@ usage: build_retarget.py <Name> [hands_to_source=1]
 """
 import sys
 
+import math
+import os
 import unreal
 
 ROOT = "/Game/Mods/ItR2Avatars"
@@ -81,6 +83,80 @@ def make_rig(name, path, mesh):
     return rig
 
 
+def read_lean(name):
+    """lean <bone> <degrees> lines of avatars/<Name>.fit.txt (beside the project)."""
+    path = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "..", "..", "avatars", f"{name}.fit.txt")
+    out = []
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8"):
+            p = line.split("#")[0].split()
+            if len(p) == 3 and p[0] == "lean":
+                out.append((p[1], float(p[2])))
+    log(f"fit file {os.path.normpath(path)}: {len(out)} lean lines")
+    return out
+
+
+def qmul(a, b):
+    """Hamilton product a*b (apply b, then a)."""
+    return unreal.Quat(
+        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z)
+
+
+def apply_lean(rc, mesh, name):
+    """Gear fit: lean the avatar's upper body back in the target retarget pose.
+
+    The retargeter copies the game body's motion as rotations relative to the
+    two retarget poses, so a bone tilted back in the target's retarget pose
+    stays tilted back by that much in every pose. Avatars that stoop forward
+    otherwise bury the vest's shoulder straps and pouches in their chest.
+    Positive degrees lean back. The axis is the body's left-right axis, found
+    from the thighs; back is found from the feet and toes.
+    """
+    leans = read_lean(name)
+    if not leans:
+        return
+    pose = unreal.AnimPoseExtensions.get_reference_pose(mesh.skeleton)
+    W = unreal.AnimPoseSpaces.WORLD
+
+    def at(b):
+        return unreal.AnimPoseExtensions.get_bone_pose(pose, b, W)
+
+    side = (at("thigh_r").translation - at("thigh_l").translation)
+    side.z = 0.0
+    side = side.normal()
+    fwd = at("ball_l").translation - at("foot_l").translation
+    fwd.z = 0.0
+    fwd = fwd.normal()
+    for bone, deg in leans:
+        t = at(bone)
+        tip = None
+        for child in ("neck_01", "Head"):
+            try:
+                tip = at(child).translation - t.translation
+                break
+            except Exception:  # noqa: BLE001
+                pass
+        best = None
+        for sign in (1.0, -1.0):
+            a = math.radians(deg) * sign / 2
+            q = unreal.Quat(side.x * math.sin(a), side.y * math.sin(a), side.z * math.sin(a), math.cos(a))
+            moved = q.rotate_vector(tip) - tip
+            back = -(moved.x * fwd.x + moved.y * fwd.y + moved.z * fwd.z)
+            if best is None or back > best[0]:
+                best = (back, q)
+        q_world = best[1]
+        # The offset is a local-space delta on the bone: express the world-axis
+        # rotation in the bone's frame.
+        r = t.rotation
+        q_local = qmul(qmul(r.inversed(), q_world), r)
+        old = rc.get_rotation_offset_for_retarget_pose_bone(bone, unreal.RetargetSourceOrTarget.TARGET)
+        rc.set_rotation_offset_for_retarget_pose_bone(bone, qmul(old, q_local), unreal.RetargetSourceOrTarget.TARGET)
+        log(f"lean {bone} back {deg} degrees (tip moves back {best[0]:.1f} cm)")
+
+
 def main():
     args = sys.argv[1:]
     name = args[0] if args else "Rex"
@@ -118,11 +194,26 @@ def main():
         log("auto-aligned the target retarget pose")
     except Exception as e:  # noqa: BLE001
         log(f"auto align failed: {e}")
+    apply_lean(rc, mesh, name)
     for ch in unreal.IKRigController.get_controller(dst).get_retarget_chains():
         cn = ch.get_editor_property("chain_name")
         srcn = rc.get_source_chain(cn)
         s = rc.get_retarget_chain_settings(cn)
         goal = ch.get_editor_property("ik_goal_name")
+        dctl = unreal.IKRigController.get_controller(dst)
+        end = str(dctl.get_retarget_chain_end_bone(cn))
+        if goal and str(goal) != "None" and "Leg" in str(cn) and not end.startswith("ball"):
+            # The game's leg chains end at the toes (ball_l/r) and their IK goal
+            # sits there. An avatar without toe bones ends its chain at the foot,
+            # and IK would put its ankle where the game's toes are: the feet,
+            # and the pelvis with them, ended up 10 cm ahead of the body. FK
+            # legs land the feet where the game's are.
+            ik = s.get_editor_property("ik")
+            ik.set_editor_property("enable_ik", False)
+            s.set_editor_property("ik", ik)
+            rc.set_retarget_chain_settings(cn, s)
+            log(f"chain {cn} <- {srcn}: ends at {end}, not the toes; IK off")
+            continue
         if goal and str(goal) != "None":
             ik = s.get_editor_property("ik")
             ik.set_editor_property("enable_ik", True)

@@ -188,8 +188,12 @@ local function read_slots(path)
     local f = path and io.open(path, "r")
     if not f then return out end
     for line in f:lines() do
-        local i, tex = line:match("^(%d+)%s+%S+%s+(%S+)")
-        if i then out[tonumber(i)] = tex end
+        local i, tex, mode = line:match("^(%d+)%s+%S+%s+(%S+)%s*(%S*)")
+        if i then
+            out[tonumber(i)] = tex ~= "-" and tex or nil
+            out.mode = out.mode or {}
+            out.mode[tonumber(i)] = mode ~= "" and mode or "OPAQUE"
+        end
     end
     f:close()
     return out
@@ -208,17 +212,40 @@ local function dress(skc, preset)
     local white = get_asset("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture")
     local n = safe(function() return skc:GetNumMaterials() end) or 0
     local loaded = 0
+    -- Slot modes (4th column of the slots file, from tools/slots_alpha.py):
+    -- MASK slots have cut-out texels (hair cards, lace); they get the game's hair
+    -- master, which is masked and two-sided, with our texture as its strand
+    -- texture. Off unless mask=1: the hair master takes its colour from its own
+    -- parameters, not the texture, so cut-out cloth lost its colour (s7mask).
+    -- BLEND slots (glass, eye lenses) would cover what is under them
+    -- if drawn opaque, so they are hidden. cfg.mask_mat / cfg.mask_tex /
+    -- cfg.blend=show override.
+    local modes = slots.mode or {}
+    local hair = get_asset(cfg.mask_mat or "/Game/ITR2/Art/Characters/Player/Body/Body_01/Material/HairMaterial2.HairMaterial2")
+    local invis = get_asset("/Game/ITR2/Art/Characters/Pyotr/Materials/InvisMaterial.InvisMaterial")
+    local masked, hidden = 0, 0
     for i = 0, n - 1 do
         local tex = slots[i] and get_asset(slots[i]) or nil
-        local mid = kml:CreateDynamicMaterialInstance(skc, gm, FName("ItR2Avatar_" .. i), 0)
-        if valid(mid) then
-            if valid(tex) then mid:SetTextureParameterValue(FName(cfg.gametex or "Color"), tex); loaded = loaded + 1
-            elseif valid(white) then mid:SetTextureParameterValue(FName(cfg.gametex or "Color"), white) end -- untextured slot: plain white, not the game's shirt
-            if valid(flat) then mid:SetTextureParameterValue(FName("Normal"), flat) end
-            skc:SetMaterial(i, mid)
+        local mode = modes[i] or "OPAQUE"
+        if mode == "BLEND" and cfg.blend ~= "show" and valid(invis) then
+            skc:SetMaterial(i, invis); hidden = hidden + 1
+        elseif mode == "MASK" and valid(tex) and valid(hair) and cfg.mask == "1" then
+            local mid = kml:CreateDynamicMaterialInstance(skc, hair, FName("ItR2AvatarMask_" .. i), 0)
+            if valid(mid) then
+                mid:SetTextureParameterValue(FName(cfg.mask_tex or "HairTextures"), tex)
+                skc:SetMaterial(i, mid); masked = masked + 1; loaded = loaded + 1
+            end
+        else
+            local mid = kml:CreateDynamicMaterialInstance(skc, gm, FName("ItR2Avatar_" .. i), 0)
+            if valid(mid) then
+                if valid(tex) then mid:SetTextureParameterValue(FName(cfg.gametex or "Color"), tex); loaded = loaded + 1
+                elseif valid(white) then mid:SetTextureParameterValue(FName(cfg.gametex or "Color"), white) end -- untextured slot: plain white, not the game's shirt
+                if valid(flat) then mid:SetTextureParameterValue(FName("Normal"), flat) end
+                skc:SetMaterial(i, mid)
+            end
         end
     end
-    log("dress %s: %d slots, %d textures", skc:GetFName():ToString(), n, loaded)
+    log("dress %s: %d slots, %d textures, %d masked, %d hidden", skc:GetFName():ToString(), n, loaded, masked, hidden)
 end
 
 -- Avatar presets: avatar.<Name> = <mesh path> | <anim class path> | <slots file>
@@ -571,7 +598,7 @@ local function holster_report(tag)
                 local held = {}
                 safe(function()
                     local h = c:GetHolstered()
-                    for _, a in ipairs(h) do held[#held + 1] = a:GetFName():ToString() end
+                    for _, a in ipairs(h) do if valid(a) then held[#held + 1] = a:GetFName():ToString() end end
                 end)
                 safe(function()
                     local a = c.HolsteredActor
@@ -672,6 +699,93 @@ local function captest(cl, yaw)
     end
 end
 
+-- Gear fit check: does the avatar cover the vest and pouches? Per view angle:
+--   A  the scene as others see it (for the eye)
+--   C  the gear actors alone, on black
+--   E  the gear plus the avatar painted black, nothing else
+--   F  the gear plus the stock game body painted black (the reference: gear
+--      behind the torso is hidden by any body)
+-- Painting the occluder black makes the test independent of its colours (the
+-- stock jacket is the same beige as the straps). tools/gear_visibility.py
+-- counts the gear pixels of C that E (or F) leaves unchanged.
+local function gear_actors(owner)
+    local out = {}
+    for _, a in ipairs(FindAllOf("Actor") or {}) do
+        local top, p, n = nil, a, 0
+        while n < 8 do
+            local up = safe(function() return p:GetAttachParentActor() end)
+            if not valid(up) then break end
+            top, p, n = up, up, n + 1
+        end
+        if top == owner and a ~= owner then out[#out + 1] = a end
+    end
+    return out
+end
+
+local function gear_shots(idx, who, tag)
+    local rec = APPLIED[who:GetFullName()]
+    if not rec or rec.none then log("gear %s: no avatar", tag); return end
+    local gear = gear_actors(who)
+    local names = {}
+    for _, a in ipairs(gear) do names[#names + 1] = a:GetFName():ToString() end
+    log("gear %s: %d attached actors: %s", tag, #gear, table.concat(names, " "))
+    local bm = comp_named(who, "CharacterMesh0")
+    local chest = valid(bm) and bm:GetSocketLocation(FName("spine_04")) or who:K2_GetActorLocation()
+    local f = who:GetActorForwardVector()
+    local yaw0 = math.deg(math.atan(f.Y, f.X))
+    local d = tonumber(cfg.gear_distance or "130") or 130
+    local name = cfg.shotname or "avatar"
+    local kml = StaticFindObject("/Script/Engine.Default__KismetMaterialLibrary")
+    local black = kml:CreateDynamicMaterialInstance(who, get_asset("/Game/ITR2/Art/Characters/Player/Body/Body_01/Material/BaseMaterial.BaseMaterial"), FName("ItR2GearBlack"), 0)
+    local btex = get_asset("/Engine/EngineResources/Black.Black")
+    if valid(black) and valid(btex) then black:SetTextureParameterValue(FName("Color"), btex) end
+    -- Paint components black (and shadowless) for one capture, then restore them.
+    local function painted(comps, fn)
+        local saved = {}
+        for _, c in ipairs(comps) do
+            if valid(c) then
+                local mats = {}
+                for i = 0, (c:GetNumMaterials() or 0) - 1 do mats[i] = c:GetMaterial(i); c:SetMaterial(i, black) end
+                saved[#saved + 1] = { c = c, mats = mats, main = c.bRenderInMainPass, depth = c.bRenderInDepthPass, shadow = c.CastShadow }
+                c:SetRenderInMainPass(true); c:SetRenderInDepthPass(true); c:SetCastShadow(false)
+            end
+        end
+        fn()
+        for _, s_ in ipairs(saved) do
+            for i, m in pairs(s_.mats) do s_.c:SetMaterial(i, m) end
+            s_.c:SetRenderInMainPass(s_.main); s_.c:SetRenderInDepthPass(s_.depth); s_.c:SetCastShadow(s_.shadow)
+        end
+    end
+    local function only(file, comps, cpos, yaw)
+        capture(file, cpos, yaw, 0, nil) -- positions the capture actor
+        local cc = capture_actor.CaptureComponent2D
+        safe(function() cc:ClearShowOnlyComponents() end)
+        for _, a in ipairs(gear) do safe(function() cc:ShowOnlyActorComponents(a, true) end) end
+        for _, c in ipairs(comps) do if valid(c) then safe(function() cc:ShowOnlyComponent(c) end) end end
+        cc.PrimitiveRenderMode = 2
+        set_exposure(cc, tonumber(cfg.ev or "1") or 1)
+        cc:CaptureScene()
+        StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary"):ExportRenderTarget(FindFirstOf("PlayerController"), capture_rt, SHOTDIR, file)
+        cc.PrimitiveRenderMode = 0
+        safe(function() cc:ClearShowOnlyComponents() end)
+    end
+    local av = { rec.comp }
+    local stock = { bm, comp_named(who, "HeadMesh"), comp_named(who, "Gloves") }
+    for _, off in ipairs({ 0, 45, 90, -45, -90 }) do
+        local yy = math.rad(yaw0 + off)
+        local cpos = { X = chest.X + math.cos(yy) * d, Y = chest.Y + math.sin(yy) * d, Z = chest.Z - 5 }
+        local yaw = yaw0 + off + 180
+        local base = string.format("%s-%02d-gear-%s-%s", name, idx, tag, off < 0 and ("m" .. -off) or tostring(off))
+        if valid(rec.fp) then rec.fp:SetVisibility(false, true) end -- the owner copy is the same body without the head
+        capture(base .. "-A.png", cpos, yaw, 0, nil)
+        only(base .. "-C.png", {}, cpos, yaw)
+        painted(av, function() only(base .. "-E.png", av, cpos, yaw) end)
+        painted(stock, function() only(base .. "-F.png", stock, cpos, yaw) end)
+        if valid(rec.fp) then rec.fp:SetVisibility(true, true) end
+    end
+    log("gear %s: captures done", tag)
+end
+
 local function third_person_shot(idx)
     pcall(report, idx)
     if cfg.engine_shot == "1" then
@@ -682,6 +796,10 @@ local function third_person_shot(idx)
                 valid(capture_actor) and capture_actor:GetWorld():GetFullName() or "none", FindFirstOf("PlayerController"):GetFullName())
         end)
         log("engine screenshot requested for frame %d", idx)
+    end
+    if cfg.gearfit == "1" and idx == tonumber(cfg.gear_frame or "1") then
+        local ok, err = pcall(gear_shots, idx, pawn, "local"); if not ok then log("gear capture failed: %s", tostring(err)) end
+        if valid(standin) then ok, err = pcall(gear_shots, idx, standin, "standin"); if not ok then log("gear capture failed: %s", tostring(err)) end end
     end
     if cfg.fp == "1" then local ok, err = pcall(fp_shot, idx); if not ok then log("fp capture failed: %s", tostring(err)) end end
     if valid(state.holster_item) then
