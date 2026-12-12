@@ -111,8 +111,7 @@ local function build()
         local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
         local la = gs:BeginDeferredActorSpawnFromClass(pc, lc, lxf, 1, nil, 0)
         gs:FinishSpawningActor(la, lxf, 0)
-        la.PointLightComponent:SetMobility(2) -- Movable, so it lights at run time
-        la.PointLightComponent:SetIntensity(5000)
+        la.PointLightComponent:SetIntensity(50000)
         la.PointLightComponent:SetAttenuationRadius(1000)
         log("light %s", la:GetFullName())
     end)
@@ -244,6 +243,17 @@ local function build()
             local skc = actor:AddComponentByClass(skc_class, false, off, false)
             if valid(skc) then
                 safe(function() skc:SetSkeletalMeshAsset(skm) end)
+                if cfg.pakmat and cfg.pakmat ~= "" then
+                    -- Isolates a crash: override every slot with an engine
+                    -- material the game ships, before the first frame draws.
+                    local m = safe(function() return StaticFindObject(cfg.pakmat) end)
+                    local n = safe(function() return skc:GetNumMaterials() end) or 0
+                    for i = 0, n - 1 do safe(function() skc:SetMaterial(i, m) end) end
+                    log("pak mesh: %d slots set to %s", n, valid(m) and m:GetFullName() or "nil")
+                end
+                if cfg.pakoffset then
+                    safe(function() skc:K2_SetRelativeLocation({ X = 0, Y = tonumber(cfg.pakoffset), Z = 0 }, false, {}, true) end)
+                end
                 log("pak mesh component %s, asset now %s, bones %s", skc:GetFullName(),
                     tostring(safe(function() return skc.SkeletalMeshAsset:GetFullName() end)),
                     tostring(safe(function() return skc:GetNumBones() end)))
