@@ -17,3 +17,6 @@ UHTHeaderDump/
 ObjectDump*/
 shared/types/
 tools/__pycache__/
+ue/Plugins/*/Binaries/
+ue/Plugins/*/Intermediate/
+*.glb

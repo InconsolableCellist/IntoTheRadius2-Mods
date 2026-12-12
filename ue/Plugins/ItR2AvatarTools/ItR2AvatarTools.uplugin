@@ -1,0 +1,16 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1",
+	"FriendlyName": "ItR2 Avatar Tools",
+	"Description": "Editor-only helpers for the ItR2 avatar cook: builds the retarget anim blueprint that Python cannot.",
+	"Category": "Editor",
+	"CanContainContent": false,
+	"Modules": [
+		{ "Name": "ItR2AvatarTools", "Type": "Editor", "LoadingPhase": "Default" }
+	],
+	"Plugins": [
+		{ "Name": "IKRig", "Enabled": true },
+		{ "Name": "EditorScriptingUtilities", "Enabled": true }
+	]
+}

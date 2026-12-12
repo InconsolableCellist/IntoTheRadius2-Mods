@@ -69,6 +69,26 @@ local function spawn(ctx, classpath, loc, yaw)
     return a
 end
 
+-- Fixed exposure for captures: a scene capture has no eye-adaptation history and
+-- no Lumen, so a dim interior exports black. Clamp auto exposure to one EV100.
+local function set_exposure(cc, ev)
+    safe(function()
+        local pp = cc.PostProcessSettings
+        pp.bOverride_AutoExposureMinBrightness = 1
+        pp.bOverride_AutoExposureMaxBrightness = 1
+        pp.AutoExposureMinBrightness = ev
+        pp.AutoExposureMaxBrightness = ev
+        cc.PostProcessBlendWeight = 1
+        if cfg.capsrc then cc.CaptureSource = tonumber(cfg.capsrc) end
+    end)
+    if cfg.ev_log == "1" then
+        safe(function()
+            local pp = cc.PostProcessSettings
+            log("exposure readback: min %s max %s override %s source %s", tostring(pp.AutoExposureMinBrightness), tostring(pp.AutoExposureMaxBrightness), tostring(pp.bOverride_AutoExposureMinBrightness), tostring(cc.CaptureSource))
+        end)
+    end
+end
+
 -- Third-person capture: a SceneCapture2D at `loc` looking along yaw/pitch.
 local capture_actor, capture_rt = nil, nil
 local function capture(filename, loc, yaw, pitch, only_actor)
@@ -95,6 +115,7 @@ local function capture(filename, loc, yaw, pitch, only_actor)
     else
         cc.PrimitiveRenderMode = 0 -- PRM_LegacySceneCapture
     end
+    set_exposure(cc, tonumber(cfg.ev or "1") or 1)
     cc:CaptureScene()
     krl:ExportRenderTarget(pc, capture_rt, SHOTDIR, filename)
     log("capture: %s at (%.0f %.0f %.0f) yaw %.0f pitch %.0f", filename, loc.X, loc.Y, loc.Z, yaw, pitch or 0)
@@ -173,7 +194,9 @@ end
 -- avatar wears dynamic instances of a game material that is compiled for
 -- skinned meshes, with our cooked textures in it.
 local function dress(skc)
-    local gm = get_asset(cfg.gamemat or "")
+    -- BaseMaterial (the game's clothing master) keeps the texture colours; Face tints skin orange.
+    cfg.gamemat = cfg.gamemat or "/Game/ITR2/Art/Characters/Player/Body/Body_01/Material/BaseMaterial.BaseMaterial"
+    local gm = get_asset(cfg.gamemat)
     if not valid(gm) then log("dress: game material %s not found", tostring(cfg.gamemat)); return end
     local m, depth = gm, 0
     while valid(m) and depth < 5 do
@@ -201,7 +224,7 @@ local function dress(skc)
 end
 
 local state = { phase = "menu", t0 = os.time() }
-local body, pawn, avatar_comp = nil, nil, nil
+local body, pawn, avatar_comp, avatar_fp = nil, nil, nil, nil
 local shots_done, next_shot = 0, 0
 local move_step = 0
 
@@ -223,7 +246,7 @@ local function setup()
     end
     local pl = pawn:K2_GetActorLocation()
     local pr = pawn:K2_GetActorRotation()
-    safe(function()
+    if cfg.lights ~= "0" then safe(function()
         local fwd = pawn:GetActorForwardVector()
         local la = spawn(pawn, "/Script/Engine.PointLight", { X = pl.X + fwd.X * 150, Y = pl.Y + fwd.Y * 150, Z = pl.Z + 80 }, 0)
         la.PointLightComponent:SetIntensity(30000)
@@ -231,7 +254,7 @@ local function setup()
         local lb = spawn(pawn, "/Script/Engine.PointLight", { X = pl.X - fwd.Y * 150, Y = pl.Y + fwd.X * 150, Z = pl.Z + 80 }, 0)
         lb.PointLightComponent:SetIntensity(20000)
         lb.PointLightComponent:SetAttenuationRadius(800)
-    end)
+    end) end
     log("pawn %s at (%.0f %.0f %.0f) yaw %.1f", pawn:GetFullName(), pl.X, pl.Y, pl.Z, pr.Yaw)
 
     if cfg.dump == "1" and valid(body) then
@@ -263,8 +286,51 @@ local function setup()
         avatar_comp:K2_AttachToComponent(body, FName("None"), 2, 2, 2, false) -- EAttachmentRule::SnapToTarget
         avatar_comp:SetSkeletalMeshAsset(av)
         dress(avatar_comp)
-        avatar_comp:SetLeaderPoseComponent(body, true, false)
-        log("avatar attached: %s leader %s", avatar_comp:GetFullName(), body:GetFullName())
+        local function drive(c)
+            if cfg.abp and cfg.abp ~= "" then
+                -- Own anim instance: Retarget Pose From Mesh with the body (our attach
+                -- parent) as source. Keeps the avatar's own bone lengths.
+                local cls = StaticFindObject(cfg.abp)
+                if not valid(cls) then
+                    get_asset(cfg.abp:gsub("_C$", ""))
+                    cls = StaticFindObject(cfg.abp)
+                end
+                if not valid(cls) then log("anim class %s not found", cfg.abp); return end
+                c.VisibilityBasedAnimTickOption = 0
+                c:SetAnimInstanceClass(cls)
+                log("%s driven by %s", c:GetFName():ToString(), cls:GetFullName())
+            else
+                c:SetLeaderPoseComponent(body, true, false)
+            end
+        end
+        drive(avatar_comp)
+        log("avatar attached: %s parent %s", avatar_comp:GetFullName(), body:GetFullName())
+        if cfg.fp_copy == "1" then
+            -- As in AtF: the owner sees a copy without the head, everyone else the whole avatar.
+            avatar_fp = pawn:AddComponentByClass(StaticFindObject("/Script/Engine.SkeletalMeshComponent"), true, ident, false)
+            avatar_fp:K2_AttachToComponent(body, FName("None"), 2, 2, 2, false)
+            avatar_fp:SetSkeletalMeshAsset(av)
+            dress(avatar_fp)
+            drive(avatar_fp)
+            avatar_comp:SetOwnerNoSee(true)
+            avatar_fp:SetOnlyOwnerSee(true)
+            avatar_fp:SetCastShadow(false)
+            local hb = cfg.head_bone or "Head"
+            safe(function() avatar_fp:HideBoneByName(FName(hb), 0) end)
+            log("owner copy %s: head bone %s hidden %s", avatar_fp:GetFName():ToString(), hb,
+                tostring(safe(function() return avatar_fp:IsBoneHiddenByName(FName(hb)) end)))
+        end
+    end
+    if cfg.cam_z and valid(pawn) then
+        -- Flat mode has no HMD, so the camera sits at floor height and the body crouches.
+        local cam = comp_named(pawn, "VR Replicated Camera")
+        if valid(cam) then
+            local rl = cam.RelativeLocation
+            local wz = cam:K2_GetComponentLocation().Z
+            local z = rl.Z + (pawn:K2_GetActorLocation().Z + tonumber(cfg.cam_z) - wz)
+            safe(function() cam:K2_SetRelativeLocation({ X = rl.X, Y = rl.Y, Z = z }, false, {}, true) end)
+            log("camera relative Z set to %.0f (eye %s above the pawn root)", z, cfg.cam_z)
+        end
     end
 
     if cfg.hide == "1" and valid(body) then
@@ -320,7 +386,7 @@ local function report(idx)
         local line = string.format("%s body(%.0f %.0f %.0f)", bn, b.X, b.Y, b.Z)
         if valid(avatar_comp) then
             local a = avatar_comp:GetSocketLocation(FName(bn))
-            line = line .. string.format(" avatar off %.2f", d(a, b))
+            line = line .. string.format(" avatar(%.0f %.0f %.0f) off %.1f", a.X, a.Y, a.Z, d(a, b))
         end
         parts[#parts + 1] = line
     end
@@ -336,23 +402,235 @@ local function report(idx)
         end
     end
     log("frame %d holsters: %s", idx, table.concat(hp, "; "))
-    log("frame %d body visible-in-main-pass %s, anim %s", idx, tostring(safe(function() return body.bRenderInMainPass end)),
-        tostring(safe(function() return body:GetAnimInstance():GetFName():ToString() end)))
+    log("frame %d body visible-in-main-pass %s, anim %s, avatar anim %s", idx, tostring(safe(function() return body.bRenderInMainPass end)),
+        tostring(safe(function() return body:GetAnimInstance():GetFName():ToString() end)),
+        tostring(safe(function() return avatar_comp:GetAnimInstance():GetFullName() end)))
+end
+
+-- First person: a capture component owned by the pawn and attached to its VR
+-- camera, so owner-no-see / owner-only-see apply as in the player's own view.
+local fp_cap = nil
+local function fp_shot(idx)
+    local cam = comp_named(pawn, "VR Replicated Camera")
+    if not valid(cam) then log("fp: no camera"); return end
+    local pc = FindFirstOf("PlayerController")
+    local krl = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
+    if not valid(capture_rt) then capture_rt = krl:CreateRenderTarget2D(pc, 1280, 720, 2, { R = 0, G = 0, B = 0, A = 1 }, false, false) end
+    if not valid(fp_cap) then
+        local ident = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = 0, Y = 0, Z = 0 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+        fp_cap = pawn:AddComponentByClass(StaticFindObject("/Script/Engine.SceneCaptureComponent2D"), true, ident, false)
+        fp_cap:K2_AttachToComponent(cam, FName("None"), 2, 2, 2, false)
+        fp_cap.bCaptureEveryFrame = false
+        fp_cap.bCaptureOnMovement = false
+        fp_cap.CaptureSource = 2
+        fp_cap.FOVAngle = 100
+        fp_cap.TextureTarget = capture_rt
+    end
+    local pitch = tonumber(cfg.fp_pitch or "-50") or -50
+    fp_cap:K2_SetRelativeRotation({ Pitch = pitch, Yaw = 0, Roll = 0 }, false, {}, true)
+    set_exposure(fp_cap, tonumber(cfg.ev or "1") or 1)
+    -- A scene capture applies neither owner-no-see nor only-owner-see as the
+    -- player's own view does (verified: the full avatar shows, the owner copy
+    -- does not), so emulate the owner's view: hide the full avatar and let the
+    -- owner copy render for this capture only.
+    safe(function() fp_cap:ClearHiddenComponents() end)
+    if valid(avatar_fp) and valid(avatar_comp) then
+        safe(function() fp_cap:HideComponent(avatar_comp) end)
+        safe(function() avatar_fp:SetOnlyOwnerSee(false) end)
+    end
+    if cfg.fp_diag == "1" and idx == 0 then
+        -- Which component shows near the camera? Hide each in turn.
+        local pc0 = FindFirstOf("PlayerController")
+        local krl0 = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
+        for _, pair in ipairs({ { "nofull", avatar_comp }, { "nocopy", avatar_fp } }) do
+            if valid(pair[2]) then
+                safe(function() fp_cap:ClearHiddenComponents() end)
+                safe(function() fp_cap:HideComponent(pair[2]) end)
+                fp_cap:CaptureScene()
+                krl0:ExportRenderTarget(pc0, capture_rt, SHOTDIR, string.format("%s-fp-%s.png", cfg.shotname or "avatar", pair[1]))
+            end
+        end
+        safe(function() fp_cap:ClearHiddenComponents() end)
+        if valid(avatar_fp) and valid(avatar_comp) then safe(function() fp_cap:HideComponent(avatar_comp) end) end
+    end
+    fp_cap:CaptureScene()
+    if valid(avatar_fp) then safe(function() avatar_fp:SetOnlyOwnerSee(true) end) end
+    local name = string.format("%s-fp-%02d.png", cfg.shotname or "avatar", idx)
+    krl:ExportRenderTarget(pc, capture_rt, SHOTDIR, name)
+    local cl = cam:K2_GetComponentLocation()
+    log("capture: %s first person from camera (%.0f %.0f %.0f) pitch %d", name, cl.X, cl.Y, cl.Z, pitch)
+end
+
+local function holster_report(tag)
+    local list = {}
+    for _, cls in ipairs({ "RadiusHolsterComponent", "AttachmentSlotComponent" }) do
+        for _, c in ipairs(FindAllOf(cls) or {}) do
+            if safe(function() return c:GetOwner() == pawn end) then
+                local held = {}
+                safe(function()
+                    local h = c:GetHolstered()
+                    for _, a in ipairs(h) do held[#held + 1] = a:GetFName():ToString() end
+                end)
+                safe(function()
+                    local a = c.HolsteredActor
+                    if valid(a) then held[#held + 1] = "HolsteredActor=" .. a:GetFName():ToString() end
+                end)
+                if #held > 0 or cfg.holster_verbose == "1" then
+                    list[#list + 1] = c:GetFName():ToString() .. "[" .. table.concat(held, ",") .. "]"
+                end
+            end
+        end
+    end
+    log("holsters %s: %s", tag, #list > 0 and table.concat(list, " ") or "all empty")
+end
+
+-- Put the nearest loose item into a holster through the game's own container code.
+local function holster_test()
+    local pl = pawn:K2_GetActorLocation()
+    local best, bd = nil, 1e18
+    for _, a in ipairs(FindAllOf("RadiusItemBase") or {}) do
+        local ok, l = pcall(function() return a:K2_GetActorLocation() end)
+        if ok and l then
+            local d = (l.X - pl.X) ^ 2 + (l.Y - pl.Y) ^ 2 + (l.Z - pl.Z) ^ 2
+            local att = safe(function() return a:GetAttachParentActor() end)
+            if d < bd and not valid(att) then best, bd = a, d end
+        end
+    end
+    -- Prefer something that belongs in a holster: a gun, then a magazine.
+    for _, cls in ipairs({ "RadiusFirearmBase" }) do
+        local fb, fd = nil, 1e18
+        for _, a in ipairs(FindAllOf(cls) or {}) do
+            local ok, l = pcall(function() return a:K2_GetActorLocation() end)
+            local att = safe(function() return a:GetAttachParentActor() end)
+            if ok and l and not valid(att) then
+                local d = (l.X - pl.X) ^ 2 + (l.Y - pl.Y) ^ 2 + (l.Z - pl.Z) ^ 2
+                if d < fd then fb, fd = a, d end
+            end
+        end
+        if valid(fb) then best, bd = fb, fd; break end
+    end
+    if not valid(best) then log("holster test: no loose item found"); return end
+    log("holster test: nearest loose item %s at %.0f cm", best:GetFullName(), math.sqrt(bd))
+    local cs = FindFirstOf("RadiusContainerSubsystem")
+    local cands = {}
+    for _, cls in ipairs({ "RadiusHolsterComponent", "AttachmentSlotComponent" }) do
+        for _, c in ipairs(FindAllOf(cls) or {}) do
+            local o = safe(function() return c:GetOwner() end)
+            local mine = valid(o) and (o == pawn or safe(function() return o:GetAttachParentActor() == pawn end) == true
+                or safe(function() return o:GetAttachParentActor():GetAttachParentActor() == pawn end) == true)
+            local busy = safe(function() return valid(c.HolsteredActor) end) == true
+            local cn = safe(function() return c:GetFName():ToString() end) or ""
+            local onpawn = (o == pawn)
+            if mine and not busy and not cn:find("Head") and not cn:find("Mouth") then
+                if onpawn then cands[#cands + 1] = c else table.insert(cands, 1, c) end
+            end
+        end
+    end
+    log("holster test: %d empty containers on the player", #cands)
+    for _, h in ipairs(cands) do
+        local hn = safe(function() return h:GetOwner():GetFName():ToString() .. "." .. h:GetFName():ToString() end) or "?"
+        if valid(h) then
+            local ok = safe(function() return cs:PutItemToContainer(h, best) end)
+            log("holster test: PutItemToContainer(%s, %s) -> %s", hn, best:GetFName():ToString(), tostring(ok))
+            if ok == true then
+                state.holster_item = best; state.holster_name = hn
+                break
+            end
+        end
+    end
+end
+
+-- Why are captures black in a real level? Try a plain engine cube, base colour,
+-- and with every post-process volume switched off.
+local function captest(cl, yaw)
+    local name = cfg.shotname or "avatar"
+    local fwd = { X = math.cos(math.rad(yaw)), Y = math.sin(math.rad(yaw)) }
+    local cube = spawn(pawn, "/Script/Engine.StaticMeshActor", { X = cl.X + fwd.X * 150, Y = cl.Y + fwd.Y * 150, Z = cl.Z - 20 }, 0)
+    safe(function()
+        cube.StaticMeshComponent:SetMobility(2)
+        cube.StaticMeshComponent:SetStaticMesh(StaticFindObject("/Engine/BasicShapes/Cube.Cube") or LoadAsset("/Engine/BasicShapes/Cube.Cube"))
+    end)
+    log("captest cube %s mesh %s", tostring(valid(cube)), tostring(safe(function() return cube.StaticMeshComponent.StaticMesh:GetFullName() end)))
+    capture(name .. "-ct-cube.png", cl, yaw, 0, cube)
+    cfg.capsrc = "7"; capture(name .. "-ct-cube-base.png", cl, yaw, 0, cube); cfg.capsrc = "2"
+    local off = {}
+    for _, v in ipairs(FindAllOf("PostProcessVolume") or {}) do
+        if safe(function() return v.bEnabled end) then
+            local blends = safe(function() return v.Settings.WeightedBlendables.Array:GetArrayNum() end)
+            log("pp volume %s unbound %s blendables %s", v:GetFullName(), tostring(safe(function() return v.bUnbound end)), tostring(blends))
+            v.bEnabled = false; off[#off + 1] = v
+        end
+    end
+    capture(name .. "-ct-cube-nopp.png", cl, yaw, 0, cube)
+    capture(name .. "-ct-scene-nopp.png", cl, yaw, 0, nil)
+    for _, v in ipairs(off) do v.bEnabled = true end
+    local ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+    for _, cv in ipairs({ "r.SceneCapture.CullByDetailMode", "r.DefaultFeature.AutoExposure", "r.Lumen.DiffuseIndirect.Allow", "r.EyeAdaptation.ExponentialTransitionDistance", "r.SceneRendering" }) do
+        log("cvar %s = %s", cv, tostring(safe(function() return ksl:GetConsoleVariableIntValue(cv) end)))
+    end
 end
 
 local function third_person_shot(idx)
     pcall(report, idx)
+    if cfg.engine_shot == "1" then
+        -- The engine's own screenshot of the game viewport (written by the game, not a desktop capture).
+        console("HighResShot 1280x720")
+        safe(function()
+            log("worlds: pawn %s, capture %s, pc %s", pawn:GetWorld():GetFullName(),
+                valid(capture_actor) and capture_actor:GetWorld():GetFullName() or "none", FindFirstOf("PlayerController"):GetFullName())
+        end)
+        log("engine screenshot requested for frame %d", idx)
+    end
+    if cfg.fp == "1" then local ok, err = pcall(fp_shot, idx); if not ok then log("fp capture failed: %s", tostring(err)) end end
+    if valid(state.holster_item) then
+        local a = state.holster_item
+        local l = a:K2_GetActorLocation()
+        local par = safe(function() return a:GetAttachParentActor():GetFName():ToString() end) or "none"
+        local pc_ = safe(function() return a:GetRootComponent():GetAttachParent():GetFName():ToString() end) or "none"
+        log("frame %d holstered item %s at (%.0f %.0f %.0f), attached to actor %s component %s", idx, a:GetFName():ToString(), l.X, l.Y, l.Z, par, pc_)
+    end
+    if valid(state.holster_item) then
+        local a = state.holster_item
+        local l = a:K2_GetActorLocation()
+        local f = pawn:GetActorForwardVector()
+        local yaw0 = math.deg(math.atan(f.Y, f.X))
+        for k, off in ipairs({ 0, 70, -70 }) do
+            local yy = math.rad(yaw0 + off)
+            local cpos = { X = l.X + math.cos(yy) * 90, Y = l.Y + math.sin(yy) * 90, Z = l.Z + 20 }
+            capture(string.format("%s-%02d-holster%d.png", cfg.shotname or "avatar", idx, k), cpos, yaw0 + off + 180, -12, nil)
+        end
+    end
     local loc = body and body:K2_GetComponentLocation() or pawn:K2_GetActorLocation()
     local fwd = pawn:GetActorForwardVector()
     local yaw = math.deg(math.atan(fwd.Y, fwd.X))
     local d = tonumber(cfg.shot_distance or "260") or 260
-    local cl = { X = loc.X + fwd.X * d, Y = loc.Y + fwd.Y * d, Z = loc.Z + 110 }
+    local mid = body and body:GetSocketLocation(FName("spine_03")) or loc
+    local cl = { X = loc.X + fwd.X * d, Y = loc.Y + fwd.Y * d, Z = mid.Z + 30 }
     local name = cfg.shotname or "avatar"
-    capture(string.format("%s-%02d.png", name, idx), cl, yaw + 180, -12, pawn)
+    local only = (cfg.showonly ~= "0") and pawn or nil
+    capture(string.format("%s-%02d.png", name, idx), cl, yaw + 180, -12, only)
     -- And from the side, to judge depth.
-    local sl = { X = loc.X - fwd.Y * d, Y = loc.Y + fwd.X * d, Z = loc.Z + 110 }
-    capture(string.format("%s-%02d-side.png", name, idx), sl, yaw - 90, -12, pawn)
+    local sl = { X = loc.X - fwd.Y * d, Y = loc.Y + fwd.X * d, Z = mid.Z + 30 }
+    capture(string.format("%s-%02d-side.png", name, idx), sl, yaw - 90, -12, only)
     if idx == 0 then capture(string.format("%s-%02d-scene.png", name, idx), cl, yaw + 180, -12, nil) end
+    if idx == 0 and cfg.captest == "1" then local ok, err = pcall(captest, cl, yaw + 180); if not ok then log("captest failed: %s", tostring(err)) end end
+    if idx == 0 and cfg.ev_sweep then
+        local keep = cfg.ev
+        for ev in cfg.ev_sweep:gmatch("[^,]+") do
+            cfg.ev = ev
+            if cfg.src_sweep then
+                for src in cfg.src_sweep:gmatch("[^,]+") do
+                    cfg.capsrc = src
+                    capture(string.format("%s-src%s-scene.png", name, src), cl, yaw + 180, -12, nil)
+                    capture(string.format("%s-src%s-front.png", name, src), cl, yaw + 180, -12, pawn)
+                end
+                cfg.capsrc = "2"
+            end
+            capture(string.format("%s-ev%s-scene.png", name, ev), cl, yaw + 180, -12, nil)
+            capture(string.format("%s-ev%s-front.png", name, ev), cl, yaw + 180, -12, pawn)
+        end
+        cfg.ev = keep
+    end
 end
 
 LoopAsync(1000, function()
@@ -369,6 +647,17 @@ LoopAsync(1000, function()
                 if cn:find("Gameplay") then
                     state.phase = "wait"; state.pawn_at = os.time(); pawn = p
                     log("gameplay pawn %s at %ds", p:GetFullName(), t)
+                elseif cfg.continue_profile and not state.opened and t >= 12 then
+                    -- Load the profile's latest single-player save, as the menu's Continue does.
+                    state.opened = true
+                    local gds = FindFirstOf("RadiusGameDataSubsystem")
+                    local prof = tonumber(cfg.continue_profile) or 0
+                    local ok = safe(function() return gds:Continue(prof, true) end)
+                    log("Continue(profile %d, single) -> %s", prof, tostring(ok))
+                    if ok ~= true then
+                        ok = safe(function() return gds:Continue(prof + 1, true) end)
+                        log("Continue(profile %d, single) -> %s", prof + 1, tostring(ok))
+                    end
                 elseif cfg.spawn_pawn == "1" and not state.opened and t >= 12 then
                     -- No save-free way into a gameplay level: spawn the gameplay
                     -- character in the menu, in front of the menu camera.
@@ -400,12 +689,66 @@ LoopAsync(1000, function()
                     console("open " .. cfg.open_level)
                 end
             end
+        end
+        if (state.phase == "wait" or state.phase == "run") and cfg.close_menu ~= "0" then
+            -- The game opens its in-game menu when the flat window loses focus (or no
+            -- headset is worn); the menu darkens the world and hides the player.
+            local ims = FindFirstOf("RadiusIngameMenuSubsystem")
+            local open = valid(ims) and safe(function() return ims:IsInIngameMenu() end)
+            if open == true then
+                safe(function() ims:SwitchIngameMenu(false) end)
+                state.menu_closes = (state.menu_closes or 0) + 1
+                log("in-game menu was open; closed it (%d)", state.menu_closes)
+            end
+        end
+        if (state.phase == "run" or (state.phase == "wait" and state.ready_at)) and cfg.cam_z and valid(pawn) and cfg.cam_hold ~= "0" then
+            local cam = comp_named(pawn, "VR Replicated Camera")
+            if valid(cam) then
+                local rl = cam.RelativeLocation
+                -- cam_z is the eye height above the pawn's root (its feet in the hub);
+                -- the camera's parent sits at a varying offset, so correct in world space.
+                local wz = cam:K2_GetComponentLocation().Z
+                local target = pawn:K2_GetActorLocation().Z + tonumber(cfg.cam_z)
+                local z = rl.Z + (target - wz)
+                if math.abs(target - wz) > 1 then
+                    state.cam_resets = (state.cam_resets or 0) + 1
+                    if state.cam_resets <= 5 then log("camera world Z %.0f, target %.0f: relative Z %.0f -> %.0f", wz, target, rl.Z, z) end
+                    safe(function() cam:K2_SetRelativeLocation({ X = rl.X, Y = rl.Y, Z = z }, false, {}, true) end)
+                end
+            end
+        end
+        if state.phase == "menu" then
         elseif state.phase == "wait" then
             if not valid(pawn) then pawn = p end -- keeps a spawned pawn
-            if valid(pawn) and os.time() - state.pawn_at >= DELAY then
+            -- The game's own "level loaded" steps (WorldReady, PlayerReady, SpawnersReady, ShadersReady).
+            local ready = true
+            if cfg.wait_ready == "1" then
+                local trg = FindFirstOf("LevelLoadedEventTrigger")
+                ready = valid(trg) and safe(function() return trg:IsAllStepsReady() end) == true
+                if (os.time() - state.pawn_at) % 5 == 0 and state.last_step_log ~= os.time() then
+                    state.last_step_log = os.time()
+                    local st = {}
+                    for i, n in ipairs({ "WorldReady", "PlayerReady", "SpawnersReady", "ShadersReady" }) do
+                        local v = valid(trg) and safe(function() return trg:IsStepReady(i - 1) end)
+                        st[#st + 1] = n .. "=" .. tostring(v)
+                    end
+                    log("level steps +%ds: %s", os.time() - state.pawn_at, table.concat(st, " "))
+                end
+                if ready and not state.ready_at then
+                    state.ready_at = os.time()
+                    log("LEVEL READY %ds after pawn", os.time() - state.pawn_at)
+                end
+            end
+            if valid(pawn) and ready and os.time() - (state.ready_at or state.pawn_at) >= DELAY then
                 state.phase = "run"; state.run_at = os.time()
                 local ok, err = pcall(setup)
                 if not ok then log("setup failed: %s", tostring(err)) end
+                pcall(holster_report, "after setup")
+                if cfg.holster_test == "1" then
+                    local ok2, err2 = pcall(holster_test)
+                    if not ok2 then log("holster test failed: %s", tostring(err2)) end
+                    pcall(holster_report, "after holster test")
+                end
                 next_shot = os.time()
             end
         elseif state.phase == "run" and cfg.late and not state.late_done and os.time() - state.run_at >= tonumber(cfg.late) then
@@ -422,6 +765,13 @@ LoopAsync(1000, function()
             end
         end
     end)
+    if state.phase == "run" and shots_done >= SHOTS and SHOTS > 0 and not state.quitting
+        and os.time() >= next_shot - INTERVAL + 3 and cfg.quit_when_done ~= "0" then
+        state.quitting = true
+        log("all captures done, quitting")
+        ExecuteInGameThread(function() console("quit") end)
+        return true
+    end
     if QUIT_AFTER > 0 and t >= QUIT_AFTER and not state.quitting then
         state.quitting = true
         log("quit_after reached")
