@@ -1,18 +1,26 @@
-# ItR2Avatar configuration. Lines are key = value; lines starting with # are ignored.
+# ItR2 Avatars: which avatars are installed, and who wears which.
+# Saved changes are picked up within two seconds, also while the game runs.
+# Lines are key = value. A line starting with # is a comment.
 #
-# Avatars you have installed (each comes as a pak in Content\Paks\~mods plus a
-# .slots.txt file in this mod's avatars folder):
-#   avatar.<Name> = <mesh path> | <anim blueprint class path> | <slots file>
-avatar.Rex = /Game/Mods/ItR2Avatars/Rex/Rex.Rex | /Game/Mods/ItR2Avatars/Rex/ABP_Rex.ABP_Rex_C | Rex.slots.txt
-avatar.RexGothPunk = /Game/Mods/ItR2Avatars/RexFTSPSlessmaterialslots/RexFTSPSlessmaterialslots.RexFTSPSlessmaterialslots | /Game/Mods/ItR2Avatars/RexFTSPSlessmaterialslots/ABP_RexFTSPSlessmaterialslots.ABP_RexFTSPSlessmaterialslots_C | RexFTSPSlessmaterialslots.slots.txt
-avatar.VoltexRex = /Game/Mods/ItR2Avatars/VoltexRex/VoltexRex.VoltexRex | /Game/Mods/ItR2Avatars/VoltexRex/ABP_VoltexRex.ABP_VoltexRex_C | VoltexRex.slots.txt
+# Each PC decides from this file what every player wears. So for co-op, both of
+# you put both of your Steam names here, and both of you install the same avatars.
 
-# Who wears what, by the player's Steam name exactly as the game shows it.
-# Both players need the same lines (and the same avatar paks) to see each other.
-#   player.<Steam name> = <Name> or none
-# player.YourSteamName = Rex
-# player.FriendOne = RexGothPunk
-# player.FriendTwo = VoltexRex
+# ---------------------------------------------------------------------------------------------
+# Who wears what: player.<Steam name> = <avatar name>, with the Steam name exactly as
+# the panel at the top left of the game window shows it (capital letters do not matter).
+# Your own avatar comes from settings.txt; avatar = auto there uses your line here.
+# ---------------------------------------------------------------------------------------------
+player.SteamName = Rex_Quest_12_No_Feathers_Modified_FurCheeks
+# player.FriendsSteamName = RexFTSPSlessmaterialslots
+# player.AnotherFriendsSteamName = VoltexRex
 
-# Everyone not listed above: none keeps the game's own body.
+# Everyone not listed above: none keeps the game's own body. Or put an avatar name here.
 default = none
+
+# ---------------------------------------------------------------------------------------------
+# Installed avatars, by their After the Fall file name (without .navatar). Leave these alone.
+#   avatar.<name> = <mesh> | <anim blueprint class> | <slot list in the avatars folder>
+# ---------------------------------------------------------------------------------------------
+avatar.Rex_Quest_12_No_Feathers_Modified_FurCheeks = /Game/Mods/ItR2Avatars/Rex/Rex.Rex | /Game/Mods/ItR2Avatars/Rex/ABP_Rex.ABP_Rex_C | Rex.slots.txt
+avatar.RexFTSPSlessmaterialslots = /Game/Mods/ItR2Avatars/RexFTSPSlessmaterialslots/RexFTSPSlessmaterialslots.RexFTSPSlessmaterialslots | /Game/Mods/ItR2Avatars/RexFTSPSlessmaterialslots/ABP_RexFTSPSlessmaterialslots.ABP_RexFTSPSlessmaterialslots_C | RexFTSPSlessmaterialslots.slots.txt
+avatar.VoltexRex = /Game/Mods/ItR2Avatars/VoltexRex/VoltexRex.VoltexRex | /Game/Mods/ItR2Avatars/VoltexRex/ABP_VoltexRex.ABP_VoltexRex_C | VoltexRex.slots.txt

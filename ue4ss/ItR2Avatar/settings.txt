@@ -1,0 +1,29 @@
+# ItR2 Avatars settings. Saved changes are picked up within two seconds, also while the game runs.
+# Lines are key = value. A line starting with # is a comment. The defaults need no editing.
+
+# Which avatar to wear: its After the Fall file name without .navatar (as listed in avatars.txt),
+# or auto (your line in avatars.txt, else the first by name). F2 steps to the next one.
+avatar = auto
+
+# Your avatar on or off. Off is the plain game on this PC. F3 switches it.
+enabled = on
+
+# The small text panel at the top left of the desktop window (on or off). It is never drawn in
+# the headset.
+overlay = on
+
+# What of your avatar you see when you look down: full (everything but the head) or off.
+first_person_body = full
+
+# ---------------------------------------------------------------------------------------------
+# Advanced: normally leave these alone.
+# ---------------------------------------------------------------------------------------------
+
+# Hide your avatar's head in first person so it does not block the view (on or off).
+hide_head = on
+
+# Hold a T-pose (arms straight out at shoulder height) for 1.5 seconds to rebuild your avatar.
+tpose_rebind = on
+
+# More detail in the session log (on or off).
+log_verbose = off

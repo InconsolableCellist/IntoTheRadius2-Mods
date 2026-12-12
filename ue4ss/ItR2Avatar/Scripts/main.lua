@@ -1,1034 +1,801 @@
--- ItR2Avatar: wear a cooked avatar on the player body (stage 1 test harness).
+-- ItR2Avatar: wear an After the Fall CustomAvatars avatar in Into the Radius 2.
 --
--- Reads C:\dev\itr2-mod\control\avatar.txt (key=value lines):
---   open_level=L_QATestLevel   console "open" this map from the main menu
---   delay=10                   seconds after the gameplay pawn appears
---   dump=1                     write the body and avatar skeletons to dumps\skel-*.txt
---   avatar=/Game/Mods/ItR2Avatars/Rex/Rex.Rex   cooked SkeletalMesh to wear
---   slots=C:\dev\itr2-mod\avatars\Rex.slots.txt  slot -> texture list from the importer
---   gamemat=<material path>    game material the avatar's MIDs are made from
---   attach=1                   attach the avatar to CharacterMesh0 with leader pose
---   hide=1                     hide the game body (it keeps animating)
---   shots=8                    third-person captures, one every `interval` seconds
---   interval=2
---   move=1                     drive the pawn/camera between captures so the body moves
---   quit_after=120             seconds after load
---   shotname=avatar
-local TAG = "[ItR2Avatar] "
-local function log(fmt, ...) print(TAG .. string.format(fmt, ...) .. "\n") end
-log("loaded")
+-- A port of the AtF CustomAvatars mod, and its player-facing behaviour matches:
+--   - a small panel at the top left of the desktop window (never in the headset):
+--     version, your avatar, the keys, the other players and what they wear;
+--   - F2 next avatar, F3 your avatar on or off (read while the game window is in front);
+--   - hold a T-pose (arms straight out at shoulder height) for 1.5 s to rebuild your avatar;
+--   - settings.txt beside this mod, picked up within two seconds while the game runs;
+--   - status.md, rewritten every five seconds and starting with what the panel shows,
+--     and a session-<time>.md log of the session.
+--
+-- How an avatar is worn: the game body stays and keeps animating, holding its
+-- sockets, holsters and IK, but it is not drawn. A skeletal mesh component with the
+-- avatar (cooked into its own pak) is attached to it and driven by the avatar's
+-- retarget anim blueprint. Only the locally controlled pawn also gets an owner-only
+-- copy without the head, so you never look out through your own muzzle.
+--
+-- Normal play does nothing heavy: no scene captures, no dumps, no per-frame work
+-- and no per-tick logging. The dev test harness (harness.lua) is loaded only in the
+-- dev game copy, never from a real install.
 
--- Configuration: <mod>\avatars.txt (shipped with the mod), then the dev harness
--- file C:\dev\itr2-mod\control\avatar.txt if present (it overrides).
+local VERSION = "0.5.0"
+local NAME = "ItR2 Avatars"
+local TAG = "[ItR2Avatar] "
+
+local M = {} -- what the dev harness may use (filled in below)
 local MODDIR = (debug.getinfo(1, "S").source:match("^@(.*[\\/])") or ""):gsub("[Ss]cripts[\\/]$", "")
-local cfg = {}
-local function read_cfg(path)
-    local f = io.open(path, "r")
-    if not f then return false end
-    for line in f:lines() do
-        -- The key is everything before the first "=", so Steam names with spaces work.
-        local k, v = line:match("^%s*([^=]-)%s*=%s*(.-)%s*$")
-        if k and not line:match("^%s*#") then cfg[k] = v; log("config %s=%s", k, v) end
-    end
-    f:close()
-    return true
-end
-log("mod folder %s; avatars.txt %s", MODDIR, tostring(read_cfg(MODDIR .. "avatars.txt")))
--- The harness file is only for the dev game copy; a real install must never read it
+local HARNESS_FILE = [[C:\dev\itr2-mod\control\avatar.txt]]
+-- The harness is only for the dev game copy; a real install must never read it
 -- (on the dev PC it once made a real VR session run a test and quit).
-if MODDIR:lower():find("itr2-mod", 1, true) then
-    read_cfg([[C:\dev\itr2-mod\control\avatar.txt]])
-else
-    log("real install: dev harness file ignored")
+local HARNESS = MODDIR:lower():find("itr2-mod", 1, true) ~= nil and io.open(HARNESS_FILE, "r") ~= nil
+
+---------------------------------------------------------------------------------------------
+-- Logging: the UE4SS log and session-<time>.md. Quiet unless log_verbose = on.
+---------------------------------------------------------------------------------------------
+local S = {} -- settings.txt
+local session, session_name = nil, "session-" .. os.date("%Y%m%d-%H%M%S") .. ".md"
+local function stamp() return os.date("%H:%M:%S") end
+local function log(fmt, ...)
+    local msg = string.format(fmt, ...)
+    print(TAG .. msg .. "\n")
+    if session then session:write("- ", stamp(), " ", msg, "\n"); session:flush() end
 end
-local DELAY = tonumber(cfg.delay or "10") or 10
-local QUIT_AFTER = tonumber(cfg.quit_after or "0") or 0
-local SHOTS = tonumber(cfg.shots or "0") or 0
-local INTERVAL = tonumber(cfg.interval or "2") or 2
-local SHOTDIR = [[C:\dev\itr2-mod\shots]]
+local function vlog(fmt, ...) if S.log_verbose == "on" then log(fmt, ...) end end
+
+do
+    -- Keep the last five session logs: their names are listed in sessions.txt
+    -- (listing a folder from Lua would need a shell, which flashes a window).
+    local list = {}
+    local f = io.open(MODDIR .. "sessions.txt", "r")
+    if f then for l in f:lines() do if l:match("^session%-") then list[#list + 1] = l end end; f:close() end
+    list[#list + 1] = session_name
+    while #list > 5 do os.remove(MODDIR .. table.remove(list, 1)) end
+    f = io.open(MODDIR .. "sessions.txt", "w")
+    if f then f:write(table.concat(list, "\n"), "\n"); f:close() end
+    session = io.open(MODDIR .. session_name, "w")
+    if session then session:write("# ", NAME, " ", VERSION, " session ", os.date("%Y-%m-%d %H:%M:%S"), "\n\n") end
+end
+log("%s %s loaded from %s%s", NAME, VERSION, MODDIR, HARNESS and " (dev harness on)" or "")
 
 local function safe(fn, ...)
     local ok, r = pcall(fn, ...)
     if ok then return r end
-    log("error: %s", tostring(r))
+    vlog("error: %s", tostring(r))
     return nil
 end
-local function valid(o) return o ~= nil and safe(function() return o:IsValid() end) == true end
-
-local function console(cmd)
-    local pc = FindFirstOf("PlayerController")
-    local ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
-    if valid(pc) and valid(ksl) then ksl:ExecuteConsoleCommand(pc, cmd, pc); log("console: %s", cmd); return true end
-    return false
+-- No logging here: valid() is asked of objects that may be gone or not UObjects at all.
+local function valid(o)
+    if o == nil or type(o) ~= "userdata" then return false end
+    local ok, r = pcall(function() return o:IsValid() end)
+    return ok and r == true
 end
 
 local function get_asset(path)
     local o = safe(function() return StaticFindObject(path) end)
     if valid(o) then return o end
     local pkg, an = path:match("^(.-)%.([^./]+)$")
+    if not pkg then return nil end
     local arh = StaticFindObject("/Script/AssetRegistry.Default__AssetRegistryHelpers")
     return safe(function() return arh:GetAsset({ PackageName = FName(pkg, EFindName.FNAME_Add), AssetName = FName(an, EFindName.FNAME_Add) }) end)
 end
 
-local function gs() return StaticFindObject("/Script/Engine.Default__GameplayStatics") end
+---------------------------------------------------------------------------------------------
+-- settings.txt (AtF style) and avatars.txt
+---------------------------------------------------------------------------------------------
+local SETTINGS_PATH = MODDIR .. "settings.txt"
+local SETTINGS_DEFAULT = [[
+# ItR2 Avatars settings. Saved changes are picked up within two seconds, also while the game runs.
+# Lines are key = value. A line starting with # is a comment. The defaults need no editing.
 
-local function spawn(ctx, classpath, loc, yaw)
-    local cls = StaticFindObject(classpath)
-    local h = math.rad(yaw or 0) / 2
-    local xf = { Rotation = { X = 0, Y = 0, Z = math.sin(h), W = math.cos(h) }, Translation = loc, Scale3D = { X = 1, Y = 1, Z = 1 } }
-    local a = gs():BeginDeferredActorSpawnFromClass(ctx, cls, xf, 1, nil, 0)
-    gs():FinishSpawningActor(a, xf, 0)
+# Which avatar to wear: its After the Fall file name without .navatar (as listed in avatars.txt),
+# or auto (your line in avatars.txt, else the first by name). F2 steps to the next one.
+avatar = auto
+
+# Your avatar on or off. Off is the plain game on this PC. F3 switches it.
+enabled = on
+
+# The small text panel at the top left of the desktop window (on or off). It is never drawn in
+# the headset.
+overlay = on
+
+# What of your avatar you see when you look down: full (everything but the head) or off.
+first_person_body = full
+
+# ---------------------------------------------------------------------------------------------
+# Advanced: normally leave these alone.
+# ---------------------------------------------------------------------------------------------
+
+# Hide your avatar's head in first person so it does not block the view (on or off).
+hide_head = on
+
+# Hold a T-pose (arms straight out at shoulder height) for 1.5 seconds to rebuild your avatar.
+tpose_rebind = on
+
+# More detail in the session log (on or off).
+log_verbose = off
+]]
+local S_DEFAULTS = { avatar = "auto", enabled = "on", overlay = "on", first_person_body = "full",
+    hide_head = "on", tpose_rebind = "on", log_verbose = "off" }
+
+local function read_file(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local s = f:read("a"); f:close()
+    return s
+end
+
+local function parse_kv(text, into)
+    for line in (text or ""):gmatch("[^\r\n]+") do
+        if not line:match("^%s*#") then
+            -- The key is everything before the first "=", so Steam names with spaces work.
+            local k, v = line:match("^%s*([^=]-)%s*=%s*(.-)%s*$")
+            if k and k ~= "" then into[k] = v end
+        end
+    end
+    return into
+end
+
+-- Change one key in settings.txt in place, keeping the comments (F2 and F3 do this).
+local settings_text = nil
+local function write_setting(key, value)
+    local text = read_file(SETTINGS_PATH) or SETTINGS_DEFAULT
+    local done = false
+    text = text:gsub("([^\r\n]*)", function(line)
+        if not done and not line:match("^%s*#") and line:match("^%s*" .. key:gsub("%p", "%%%0") .. "%s*=") then
+            done = true
+            return key .. " = " .. value
+        end
+        return line
+    end)
+    if not done then text = text .. "\n" .. key .. " = " .. value .. "\n" end
+    local f = io.open(SETTINGS_PATH, "w")
+    if f then f:write(text); f:close() end
+    settings_text = text
+    S[key] = value
+end
+
+local function load_settings()
+    local text = read_file(SETTINGS_PATH)
+    if not text then
+        local f = io.open(SETTINGS_PATH, "w")
+        if f then f:write(SETTINGS_DEFAULT); f:close() end
+        text = SETTINGS_DEFAULT
+        log("settings.txt was missing; wrote the defaults")
+    end
+    settings_text = text
+    local new = {}
+    for k, v in pairs(S_DEFAULTS) do new[k] = v end
+    parse_kv(text, new)
+    for k, v in pairs(new) do new[k] = (k == "avatar") and v or v:lower() end
+    return new
+end
+
+-- avatars.txt: avatar.<file name> = mesh | anim class | slots, player.<Steam name> = <file name>|none,
+-- default = <file name>|none. Each player's avatar is chosen on every PC from this file.
+local cfg, PRESETS, PRESET_NAMES = {}, {}, {}
+local avatars_text = nil
+local function load_avatars()
+    avatars_text = read_file(MODDIR .. "avatars.txt") or ""
+    cfg = parse_kv(avatars_text, {})
+    if HARNESS then
+        -- Dev harness keys (and test players) override; only in the dev game copy.
+        parse_kv(read_file(HARNESS_FILE), cfg)
+    end
+    PRESETS, PRESET_NAMES = {}, {}
+    for k, v in pairs(cfg) do
+        local name = k:match("^avatar%.(.+)$")
+        if name then
+            local mesh, abp, slots = v:match("^%s*(.-)%s*|%s*(.-)%s*|%s*(.-)%s*$")
+            if mesh then
+                if slots ~= "" and not slots:match("[\\/]") then slots = MODDIR .. "avatars\\" .. slots end
+                PRESETS[name] = { name = name, mesh = mesh, abp = abp, slots = slots }
+                PRESET_NAMES[#PRESET_NAMES + 1] = name
+            end
+        end
+    end
+    table.sort(PRESET_NAMES)
+    log("avatars.txt: %d avatars (%s)", #PRESET_NAMES, table.concat(PRESET_NAMES, ", "))
+end
+
+S = load_settings()
+load_avatars()
+log("settings: avatar %s, enabled %s, overlay %s, first_person_body %s, hide_head %s, tpose_rebind %s, log_verbose %s",
+    S.avatar, S.enabled, S.overlay, S.first_person_body, S.hide_head, S.tpose_rebind, S.log_verbose)
+
+local function player_entry(name)
+    if not name then return nil end
+    local v = cfg["player." .. name]
+    if v then return v end
+    local want = ("player." .. name):lower()
+    for k, x in pairs(cfg) do if k:lower() == want then return x end end
+    return nil
+end
+
+-- What a pawn should wear: returns the preset name, or nil with a reason for the panel.
+local function choice_for(player_name, is_local)
+    if is_local then
+        if S.enabled ~= "on" then return nil, "avatar off" end
+        local a = S.avatar
+        if a == "" or a:lower() == "auto" then
+            a = player_entry(player_name)
+            if not a or a == "none" then a = PRESET_NAMES[1] end
+        end
+        if not a then return nil, "no avatar" end
+        if not PRESETS[a] then return nil, "file missing: " .. a end
+        return a
+    end
+    local a = player_entry(player_name)
+    if not a and not player_name then a = cfg.unowned end -- harness stand-in pawns
+    if not a and (cfg.default or "none") == "none" then
+        return nil, player_name and "not in avatars.txt" or "name not known yet"
+    end
+    a = a or cfg.default
+    if a == "none" then return nil, "normal body (none in avatars.txt)" end
+    if not PRESETS[a] then return nil, "file missing: " .. a end
     return a
 end
 
--- Fixed exposure for captures: a scene capture has no eye-adaptation history and
--- no Lumen, so a dim interior exports black. Clamp auto exposure to one EV100.
-local function set_exposure(cc, ev)
-    safe(function()
-        local pp = cc.PostProcessSettings
-        pp.bOverride_AutoExposureMinBrightness = 1
-        pp.bOverride_AutoExposureMaxBrightness = 1
-        pp.AutoExposureMinBrightness = ev
-        pp.AutoExposureMaxBrightness = ev
-        cc.PostProcessBlendWeight = 1
-        if cfg.capsrc then cc.CaptureSource = tonumber(cfg.capsrc) end
-    end)
-    if cfg.ev_log == "1" then
-        safe(function()
-            local pp = cc.PostProcessSettings
-            log("exposure readback: min %s max %s override %s source %s", tostring(pp.AutoExposureMinBrightness), tostring(pp.AutoExposureMaxBrightness), tostring(pp.bOverride_AutoExposureMinBrightness), tostring(cc.CaptureSource))
-        end)
-    end
-end
-
--- Third-person capture: a SceneCapture2D at `loc` looking along yaw/pitch.
-local capture_actor, capture_rt = nil, nil
-local function capture(filename, loc, yaw, pitch, only_actor)
-    local pc = FindFirstOf("PlayerController")
-    local krl = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
-    if not valid(capture_rt) then
-        capture_rt = krl:CreateRenderTarget2D(pc, 1280, 720, 2, { R = 0, G = 0, B = 0, A = 1 }, false, false)
-    end
-    if not valid(capture_actor) then
-        capture_actor = spawn(pc, "/Script/Engine.SceneCapture2D", loc, yaw)
-        local cc = capture_actor.CaptureComponent2D
-        cc.bCaptureEveryFrame = false
-        cc.bCaptureOnMovement = false
-        cc.CaptureSource = 2
-        cc.FOVAngle = 70
-        cc.TextureTarget = capture_rt
-    end
-    capture_actor:K2_SetActorLocationAndRotation(loc, { Pitch = pitch or 0, Yaw = yaw, Roll = 0 }, false, {}, true)
-    local cc = capture_actor.CaptureComponent2D
-    if only_actor then
-        safe(function() cc:ClearShowOnlyComponents() end)
-        safe(function() cc:ShowOnlyActorComponents(only_actor, true) end)
-        cc.PrimitiveRenderMode = 2 -- PRM_UseShowOnlyList
-    else
-        cc.PrimitiveRenderMode = 0 -- PRM_LegacySceneCapture
-    end
-    set_exposure(cc, tonumber(cfg.ev or "1") or 1)
-    cc:CaptureScene()
-    krl:ExportRenderTarget(pc, capture_rt, SHOTDIR, filename)
-    log("capture: %s at (%.0f %.0f %.0f) yaw %.0f pitch %.0f", filename, loc.X, loc.Y, loc.Z, yaw, pitch or 0)
-end
-
--- Skeleton dump: index name parent | component-space T(xyz) R(xyzw) | local ref T R
-local function dump_skeleton(comp, path, label)
-    local f = io.open(path, "w")
-    if not f then log("cannot write %s", path); return end
-    local nb = comp:GetNumBones()
-    f:write(string.format("# %s bones=%d\n", label, nb))
-    for i = 0, nb - 1 do
-        local bn = comp:GetBoneName(i)
-        local name = bn:ToString()
-        local parent = safe(function() return comp:GetParentBone(bn):ToString() end) or "?"
-        local t = comp:GetSocketTransform(bn, 2) -- RTS_Component
-        local r = nil
-        local line = string.format("%d %s %s | %.4f %.4f %.4f | %.6f %.6f %.6f %.6f", i, name, parent,
-            t.Translation.X, t.Translation.Y, t.Translation.Z, t.Rotation.X, t.Rotation.Y, t.Rotation.Z, t.Rotation.W)
-        if r then
-            line = line .. string.format(" | %.4f %.4f %.4f | %.6f %.6f %.6f %.6f", r.Translation.X, r.Translation.Y, r.Translation.Z,
-                r.Rotation.X, r.Rotation.Y, r.Rotation.Z, r.Rotation.W)
+---------------------------------------------------------------------------------------------
+-- Components of a pawn, without scanning every component in the world
+---------------------------------------------------------------------------------------------
+local function components_of(actor, class_path)
+    local out = {}
+    local cls = StaticFindObject(class_path or "/Script/Engine.SceneComponent")
+    local arr = valid(cls) and safe(function() return actor:K2_GetComponentsByClass(cls) end)
+    -- UE4SS hands a returned TArray back as a Lua table (of objects, or of
+    -- wrappers with get()); an out-param TArray has ForEach.
+    local function add(e)
+        if valid(e) then out[#out + 1] = e
+        elseif type(e) == "userdata" or type(e) == "table" then
+            local c = safe(function() return e:get() end)
+            if valid(c) then out[#out + 1] = c end
         end
-        f:write(line .. "\n")
     end
-    f:close()
-    log("skeleton %s: %d bones -> %s", label, nb, path)
+    if type(arr) == "table" then
+        for _, e in ipairs(arr) do add(e) end
+    elseif arr then
+        local ok = pcall(function() arr:ForEach(function(_, e) add(e) end) end)
+        if not ok then pcall(function() for i = 1, #arr do add(arr[i]) end end) end
+    end
+    if #out == 0 and not M.comp_warned then
+        M.comp_warned = true
+        log("components: the pawn's component list came back as %s; falling back to a search", type(arr))
+    end
+    if #out == 0 then
+        -- Slow path (a scan of all components of the class), used once per pawn at most.
+        for _, c in ipairs(FindAllOf(class_path and class_path:match("%.(.+)$") or "SceneComponent") or {}) do
+            if safe(function() return c:GetOwner() == actor end) then out[#out + 1] = c end
+        end
+    end
+    return out
 end
-
+local comp_cache = {} -- actor full name -> its scene components (looked up once)
 local function comp_named(actor, name)
     if name == "CharacterMesh0" then
         local m = safe(function() return actor.Mesh end)
         if valid(m) then return m end
     end
-    local found = nil
-    for _, cls in ipairs({ "SceneComponent", "ActorComponent" }) do
-        local all = FindAllOf(cls) or {}
-        for _, c in ipairs(all) do
-            if c:GetFName():ToString() == name and safe(function() return c:GetOwner() == actor end) then found = c; break end
-        end
-        if found then break end
+    local key = actor:GetFullName()
+    if not comp_cache[key] then comp_cache[key] = components_of(actor) end
+    for _, c in ipairs(comp_cache[key]) do
+        if c:GetFName():ToString() == name then return c end
     end
-    return found
+    for _, c in ipairs(components_of(actor, "/Script/Engine.ActorComponent")) do
+        if c:GetFName():ToString() == name then return c end
+    end
+    return nil
 end
 
-local function describe_mesh(c, label)
-    if not valid(c) then log("%s: none", label); return end
-    local asset = safe(function() return c.SkinnedAsset end)
-    local anim = safe(function() return c:GetAnimInstance() end)
-    log("%s: asset %s, anim %s, visible %s, bones %s, materials %s", label,
-        valid(asset) and asset:GetFullName() or "nil",
-        valid(anim) and anim:GetClass():GetFullName() or "nil",
-        tostring(safe(function() return c:IsVisible() end)),
-        tostring(safe(function() return c:GetNumBones() end)),
-        tostring(safe(function() return c:GetNumMaterials() end)))
-    local n = safe(function() return c:GetNumMaterials() end) or 0
-    for i = 0, n - 1 do
-        local m = safe(function() return c:GetMaterial(i) end)
-        log("   %s material %d: %s", label, i, valid(m) and m:GetFullName() or "nil")
-    end
-end
-
+---------------------------------------------------------------------------------------------
+-- Materials: our cooked materials do not load in the game (stock-engine shaders),
+-- so the avatar wears dynamic instances of a game material compiled for skinned
+-- meshes, with our cooked textures in it.
+---------------------------------------------------------------------------------------------
 local function read_slots(path)
-    local out = {}
-    local f = path and io.open(path, "r")
-    if not f then return out end
-    for line in f:lines() do
+    local out = { mode = {} }
+    local text = path and read_file(path)
+    for line in (text or ""):gmatch("[^\r\n]+") do
         local i, tex, mode = line:match("^(%d+)%s+%S+%s+(%S+)%s*(%S*)")
         if i then
             out[tonumber(i)] = tex ~= "-" and tex or nil
-            out.mode = out.mode or {}
             out.mode[tonumber(i)] = mode ~= "" and mode or "OPAQUE"
         end
     end
-    f:close()
     return out
 end
 
--- Our cooked materials do not load in the game (stock-engine shaders), so the
--- avatar wears dynamic instances of a game material that is compiled for
--- skinned meshes, with our cooked textures in it.
 local function dress(skc, preset)
-    -- BaseMaterial (the game's clothing master) keeps the texture colours; Face tints skin orange.
     local gm = get_asset(cfg.gamemat or "/Game/ITR2/Art/Characters/Player/Body/Body_01/Material/BaseMaterial.BaseMaterial")
-    if not valid(gm) then log("dress: game material %s not found", tostring(cfg.gamemat)); return end
+    if not valid(gm) then log("dress: the game material was not found"); return end
     local slots = read_slots(preset.slots)
     local kml = StaticFindObject("/Script/Engine.Default__KismetMaterialLibrary")
     local flat = get_asset("/Engine/EngineMaterials/DefaultNormal.DefaultNormal")
     local white = get_asset("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture")
+    -- Slot modes (4th column of the slots file, from tools/slots_alpha.py): BLEND slots
+    -- (glass, eye lenses) would cover what is under them if drawn opaque, so they are
+    -- hidden. MASK slots can use the game's masked hair master (mask=1), but it ignores
+    -- the texture's colour, so by default they are drawn opaque.
+    local hair = cfg.mask == "1" and get_asset("/Game/ITR2/Art/Characters/Player/Body/Body_01/Material/HairMaterial2.HairMaterial2")
+    local invis = get_asset("/Game/ITR2/Art/Characters/Pyotr/Materials/InvisMaterial.InvisMaterial")
     local n = safe(function() return skc:GetNumMaterials() end) or 0
     local loaded = 0
-    -- Slot modes (4th column of the slots file, from tools/slots_alpha.py):
-    -- MASK slots have cut-out texels (hair cards, lace); they get the game's hair
-    -- master, which is masked and two-sided, with our texture as its strand
-    -- texture. Off unless mask=1: the hair master takes its colour from its own
-    -- parameters, not the texture, so cut-out cloth lost its colour (s7mask).
-    -- BLEND slots (glass, eye lenses) would cover what is under them
-    -- if drawn opaque, so they are hidden. cfg.mask_mat / cfg.mask_tex /
-    -- cfg.blend=show override.
-    local modes = slots.mode or {}
-    local hair = get_asset(cfg.mask_mat or "/Game/ITR2/Art/Characters/Player/Body/Body_01/Material/HairMaterial2.HairMaterial2")
-    local invis = get_asset("/Game/ITR2/Art/Characters/Pyotr/Materials/InvisMaterial.InvisMaterial")
-    local masked, hidden = 0, 0
     for i = 0, n - 1 do
         local tex = slots[i] and get_asset(slots[i]) or nil
-        local mode = modes[i] or "OPAQUE"
-        if mode == "BLEND" and cfg.blend ~= "show" and valid(invis) then
-            skc:SetMaterial(i, invis); hidden = hidden + 1
-        elseif mode == "MASK" and valid(tex) and valid(hair) and cfg.mask == "1" then
+        local mode = slots.mode[i] or "OPAQUE"
+        if mode == "BLEND" and valid(invis) then
+            skc:SetMaterial(i, invis)
+        elseif mode == "MASK" and hair and valid(hair) and valid(tex) then
             local mid = kml:CreateDynamicMaterialInstance(skc, hair, FName("ItR2AvatarMask_" .. i), 0)
-            if valid(mid) then
-                mid:SetTextureParameterValue(FName(cfg.mask_tex or "HairTextures"), tex)
-                skc:SetMaterial(i, mid); masked = masked + 1; loaded = loaded + 1
-            end
+            if valid(mid) then mid:SetTextureParameterValue(FName("HairTextures"), tex); skc:SetMaterial(i, mid); loaded = loaded + 1 end
         else
             local mid = kml:CreateDynamicMaterialInstance(skc, gm, FName("ItR2Avatar_" .. i), 0)
             if valid(mid) then
-                if valid(tex) then mid:SetTextureParameterValue(FName(cfg.gametex or "Color"), tex); loaded = loaded + 1
-                elseif valid(white) then mid:SetTextureParameterValue(FName(cfg.gametex or "Color"), white) end -- untextured slot: plain white, not the game's shirt
+                if valid(tex) then mid:SetTextureParameterValue(FName("Color"), tex); loaded = loaded + 1
+                elseif valid(white) then mid:SetTextureParameterValue(FName("Color"), white) end -- untextured: plain white
                 if valid(flat) then mid:SetTextureParameterValue(FName("Normal"), flat) end
                 skc:SetMaterial(i, mid)
             end
         end
     end
-    log("dress %s: %d slots, %d textures, %d masked, %d hidden", skc:GetFName():ToString(), n, loaded, masked, hidden)
+    vlog("dress %s: %d slots, %d textures", skc:GetFName():ToString(), n, loaded)
 end
 
--- Avatar presets: avatar.<Name> = <mesh path> | <anim class path> | <slots file>
--- (a slots file without a drive or folder is looked up in <mod>\avatars\).
--- The old single-avatar keys (avatar=, abp=, slots=) make a preset "config".
-local PRESETS = {}
-for k, v in pairs(cfg) do
-    local name = k:match("^avatar%.(.+)$")
-    if name then
-        local mesh, abp, slots = v:match("^%s*(.-)%s*|%s*(.-)%s*|%s*(.-)%s*$")
-        if mesh then
-            if slots ~= "" and not slots:match("[\\/]") then slots = MODDIR .. "avatars\\" .. slots end
-            PRESETS[name] = { name = name, mesh = mesh, abp = abp, slots = slots }
+---------------------------------------------------------------------------------------------
+-- Wearing and taking off
+---------------------------------------------------------------------------------------------
+APPLIED = {}          -- pawn full name -> record (global: the harness reads it)
+local EVENTS = {}     -- the last few things that happened, for status.md
+local function event(fmt, ...)
+    local s = stamp() .. " " .. string.format(fmt, ...)
+    table.insert(EVENTS, 1, s)
+    while #EVENTS > 12 do table.remove(EVENTS) end
+    log("%s", string.format(fmt, ...))
+end
+
+local function set_body_drawn(rec, drawn)
+    for _, e in ipairs(rec.stock or {}) do
+        if valid(e.c) then
+            if drawn then
+                e.c:SetRenderInMainPass(e.main); e.c:SetRenderInDepthPass(e.depth); e.c:SetCastShadow(e.shadow)
+            else
+                e.c:SetRenderInMainPass(false); e.c:SetRenderInDepthPass(false); e.c:SetCastShadow(false)
+            end
         end
     end
 end
-if cfg.avatar and cfg.avatar ~= "" then
-    PRESETS.config = { name = "config", mesh = cfg.avatar, abp = cfg.abp or "", slots = cfg.slots }
+
+-- Show the avatar (and hide the game body) or the reverse. The owner-only copy
+-- follows the avatar, unless first_person_body = off.
+local function show(rec, on)
+    rec.shown = on
+    if valid(rec.comp) then rec.comp:SetVisibility(on, true) end
+    if valid(rec.fp) then rec.fp:SetVisibility(on and S.first_person_body ~= "off", true) end
+    set_body_drawn(rec, not on)
 end
 
--- Which avatar a player wears: player.<Steam name> = <preset> or none,
--- default = <preset> or none (default none: unlisted players keep the game body).
--- unowned = <preset> is for pawns with no PlayerState (the solo stand-in test).
-local function preset_for(player_name, is_local)
-    local choice
-    if player_name then
-        choice = cfg["player." .. player_name]
-        if not choice then -- then without regard to case
-            local want = ("player." .. player_name):lower()
-            for k, v in pairs(cfg) do if k:lower() == want then choice = v end end
-        end
+local function take_off(key, why)
+    local rec = APPLIED[key]
+    APPLIED[key] = nil
+    if not rec or rec.none then return end
+    show(rec, false)
+    for _, c in ipairs({ rec.comp, rec.fp }) do
+        if valid(c) then safe(function() c:K2_DestroyComponent(c) end) end
     end
-    if not choice and is_local and PRESETS.config then choice = "config" end
-    if not choice and not player_name then choice = cfg.unowned end
-    choice = choice or cfg.default or "none"
-    if choice == "none" then return nil, choice end
-    return PRESETS[choice], choice
+    vlog("took off %s from %s (%s)", tostring(rec.preset), key, why or "")
 end
 
-local state = { phase = "menu", t0 = os.time() }
-local body, pawn, avatar_comp, avatar_fp, standin = nil, nil, nil, nil, nil
-local shots_done, next_shot = 0, 0
-local move_step = 0
-
-local function find_pawn()
-    local pc = FindFirstOf("PlayerController")
-    if not valid(pc) or not valid(pc.Pawn) then return nil end
-    return pc.Pawn
-end
-
--- Wear an avatar on any player pawn: hide the game body (it keeps animating and
--- keeps its sockets, holsters and IK), attach the avatar to it and drive it with
--- the avatar's retarget anim blueprint. Only for the locally controlled pawn is
--- there an owner-only copy without the head, so the player never sees inside
--- their own muzzle while everyone else sees the whole avatar.
-APPLIED = {}
-function apply(p, is_local, player_name)
+local function apply(p, is_local, player_name)
     local key = p:GetFullName()
     if APPLIED[key] then return APPLIED[key] end
-    local preset, choice = preset_for(player_name, is_local)
-    log("pawn %s (%s, player %s): avatar %s", p:GetFName():ToString(), is_local and "local" or "remote", tostring(player_name), tostring(choice))
-    if not preset then APPLIED[key] = { none = true }; return nil end
+    local choice, reason = choice_for(player_name, is_local)
+    local base = { pawn = p, is_local = is_local, player = player_name, why = reason }
+    if not choice then APPLIED[key] = setmetatable({ none = true }, { __index = base }); return nil end
+    local preset = PRESETS[choice]
     local b = comp_named(p, "CharacterMesh0")
     local av = get_asset(preset.mesh)
-    if not valid(b) or not valid(av) then log("apply: body %s, avatar mesh %s", tostring(valid(b)), tostring(valid(av))); return nil end
+    if not valid(b) or not valid(av) then
+        APPLIED[key] = setmetatable({ none = true, why = "file missing: " .. choice }, { __index = base })
+        event("%s: avatar %s could not be loaded (body %s, mesh %s)", player_name or "a player", choice, tostring(valid(b)), tostring(valid(av)))
+        return nil
+    end
+    local cls = preset.abp ~= "" and StaticFindObject(preset.abp) or nil
+    if preset.abp ~= "" and not valid(cls) then
+        get_asset((preset.abp:gsub("_C$", "")))
+        cls = StaticFindObject(preset.abp)
+    end
     local ident = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = 0, Y = 0, Z = 0 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
     local function make()
         local c = p:AddComponentByClass(StaticFindObject("/Script/Engine.SkeletalMeshComponent"), true, ident, false)
+        c:SetVisibility(false, true) -- shown once it follows the body (no bind pose flash)
         c:K2_AttachToComponent(b, FName("None"), 2, 2, 2, false) -- SnapToTarget
         c:SetSkeletalMeshAsset(av)
         dress(c, preset)
-        local cls = preset.abp ~= "" and StaticFindObject(preset.abp) or nil
-        if preset.abp ~= "" and not valid(cls) then
-            get_asset((preset.abp:gsub("_C$", "")))
-            cls = StaticFindObject(preset.abp)
-        end
+        c.VisibilityBasedAnimTickOption = 0 -- AlwaysTickPoseAndRefreshBones
         if valid(cls) then
             -- Retarget Pose From Mesh, source = attach parent: the avatar keeps its own bone lengths.
-            c.VisibilityBasedAnimTickOption = 0
             c:SetAnimInstanceClass(cls)
         else
-            log("apply: anim class %s not found, falling back to leader pose", tostring(preset.abp))
             c:SetLeaderPoseComponent(b, true, false)
         end
         return c
     end
-    local rec = { body = b, comp = make(), preset = preset.name, is_local = is_local }
-    if is_local and cfg.fp_copy ~= "0" then
+    local rec = setmetatable({ body = b, comp = make(), preset = choice, shown = false, born = os.clock(), checks = 0 }, { __index = base })
+    if is_local then
         rec.fp = make()
         rec.comp:SetOwnerNoSee(true)
         rec.fp:SetOnlyOwnerSee(true)
         rec.fp:SetCastShadow(false)
-        local hb = cfg.head_bone or "Head"
-        safe(function() rec.fp:HideBoneByName(FName(hb), 0) end)
-        log("apply: owner copy, head bone %s hidden %s", hb, tostring(safe(function() return rec.fp:IsBoneHiddenByName(FName(hb)) end)))
+        if S.hide_head ~= "off" then safe(function() rec.fp:HideBoneByName(FName(cfg.head_bone or "Head"), 0) end) end
     end
-    if cfg.hide ~= "0" then
-        b.VisibilityBasedAnimTickOption = 0 -- AlwaysTickPoseAndRefreshBones
-        for _, c in ipairs({ b, comp_named(p, "HeadMesh"), comp_named(p, "Gloves") }) do
-            if valid(c) then c:SetRenderInMainPass(false); c:SetRenderInDepthPass(false); c:SetCastShadow(false) end
+    -- The game body keeps animating while it is not drawn (the avatar copies its pose).
+    b.VisibilityBasedAnimTickOption = 0
+    rec.stock = {}
+    for _, c in ipairs({ b, comp_named(p, "HeadMesh"), comp_named(p, "Gloves") }) do
+        if valid(c) then
+            rec.stock[#rec.stock + 1] = { c = c, main = c.bRenderInMainPass ~= false, depth = c.bRenderInDepthPass ~= false, shadow = c.CastShadow ~= false }
         end
     end
-    log("apply: %s wears %s (%s)%s", p:GetFName():ToString(), preset.name, rec.comp:GetFName():ToString(), rec.fp and " + owner copy" or "")
     APPLIED[key] = rec
+    event("%s (%s) wears %s", player_name or "unnamed pawn", is_local and "you" or "other player", choice)
     return rec
 end
 
--- Every player pawn in the level, local or remote, gets its avatar once its
--- PlayerState (and so the player's name) is known. A pawn with no PlayerState
--- after a grace period counts as unowned.
+-- The avatar is shown once its anim instance runs and its pelvis follows the body's
+-- (so it is never drawn in its bind pose), and checked again every tick.
+local function follows(rec)
+    local inst = safe(function() return rec.comp:GetAnimInstance() end)
+    if not valid(inst) then return false end
+    local a = safe(function() return rec.comp:GetSocketLocation(FName("pelvis")) end)
+    local b = safe(function() return rec.body:GetSocketLocation(FName("pelvis")) end)
+    if not a or not b then return false end
+    local d = math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2)
+    return d < 30
+end
+
+local function guard()
+    for key, rec in pairs(APPLIED) do
+        if not valid(rec.pawn) then
+            comp_cache[key] = nil
+            APPLIED[key] = nil -- the pawn is gone (level change, respawn); its components went with it
+        elseif not rec.none then
+            if not valid(rec.comp) or not valid(rec.body) then
+                APPLIED[key] = nil
+            else
+                local ok = follows(rec)
+                if ok then rec.checks = rec.checks + 1 else rec.checks = 0 end
+                if not rec.shown and rec.checks >= 2 then
+                    show(rec, true)
+                    vlog("%s: avatar shown", tostring(rec.player))
+                elseif rec.shown and not ok then
+                    rec.misses = (rec.misses or 0) + 1
+                    if rec.misses >= 2 then show(rec, false); rec.misses = 0; vlog("%s: avatar hidden, not following the body", tostring(rec.player)) end
+                else
+                    rec.misses = 0
+                end
+            end
+        end
+    end
+end
+
+-- Every player pawn, local or remote, gets its avatar once its player's name is
+-- known (or after a few seconds without one).
 local first_seen = {}
+local rebuild_at = nil -- while set, the local avatar stays off (a rebuild puts it on after this time)
+-- The player's Steam name as the game has it (the harness may replace this to fake a late join).
+M.pawn_name = function(p)
+    local ps = safe(function() return p.PlayerState end)
+    local n = valid(ps) and safe(function() return ps:GetPlayerName():ToString() end) or nil
+    if n == "" then n = nil end
+    return n
+end
 local function watch_pawns()
     for _, p in ipairs(FindAllOf("BP_RadiusPlayerCharacter_Gameplay_C") or {}) do
         if valid(p) then
             local key = p:GetFullName()
             if not APPLIED[key] then
-                first_seen[key] = first_seen[key] or os.time()
+                first_seen[key] = first_seen[key] or os.clock()
                 local is_local = safe(function() return p:IsLocallyControlled() end) == true
-                local ps = safe(function() return p.PlayerState end)
-                local pname = valid(ps) and safe(function() return ps:GetPlayerName():ToString() end) or nil
-                if pname or os.time() - first_seen[key] >= 5 then
+                if is_local and rebuild_at then goto continue end
+                local pname = M.pawn_name(p)
+                if pname or os.clock() - first_seen[key] >= 5 then
                     local ok, err = pcall(apply, p, is_local, pname)
-                    if not ok then log("apply failed for %s: %s", key, tostring(err)); APPLIED[key] = { failed = true } end
+                    if not ok then
+                        log("apply failed for %s: %s", tostring(pname), tostring(err))
+                        APPLIED[key] = { none = true, pawn = p, is_local = is_local, player = pname, why = "failed" }
+                    end
+                end
+            elseif not APPLIED[key].player and not APPLIED[key].is_local then
+                -- Applied before the name was known (a late join): once it is, choose again.
+                local pname = M.pawn_name(p)
+                if pname then
+                    take_off(key, "the player's name arrived")
+                    pcall(apply, p, false, pname)
                 end
             end
         end
+        ::continue::
     end
 end
 
--- Which game masters could draw hair cards? Logs blend mode, two-sidedness and
--- which common texture parameter names exist (a MID returns the default texture).
-local function probe_materials()
-    local kml = StaticFindObject("/Script/Engine.Default__KismetMaterialLibrary")
-    for path in (cfg.probe_mats or ""):gmatch("[^,]+") do
-        local m = get_asset(path)
-        if valid(m) then
-            local mid = kml:CreateDynamicMaterialInstance(body, m, FName("probe"), 0)
-            local found = {}
-            for _, n in ipairs({ "Color", "BaseColor", "Base Color", "Albedo", "Diffuse", "Texture", "Tex", "Mask", "Opacity", "OpacityMask", "Alpha", "Normal", "ORM", "TintMask", "HairTexture", "Hair" }) do
-                local t = valid(mid) and safe(function() return mid:K2_GetTextureParameterValue(FName(n)) end)
-                if valid(t) then found[#found + 1] = n .. "=" .. t:GetFName():ToString() end
-            end
-            local sc = {}
-            for _, n in ipairs({ "Opacity", "OpacityMaskClip", "Cutoff", "Roughness", "Metallic", "Specular" }) do
-                local v = valid(mid) and safe(function() return mid:K2_GetScalarParameterValue(FName(n)) end)
-                if v and v ~= 0 then sc[#sc + 1] = n .. "=" .. string.format("%.2f", v) end
-            end
-            local tp, sp = {}, {}
-            safe(function() m.TextureParameterValues:ForEach(function(_, e) local v = e:get(); tp[#tp + 1] = v.ParameterInfo.Name:ToString() .. "=" .. (valid(v.ParameterValue) and v.ParameterValue:GetFName():ToString() or "nil") end) end)
-            safe(function() m.ScalarParameterValues:ForEach(function(_, e) local v = e:get(); sp[#sp + 1] = v.ParameterInfo.Name:ToString() .. "=" .. string.format("%.2f", v.ParameterValue) end) end)
-            if #tp + #sp > 0 then log("probe %s: parent %s; instance textures [%s] scalars [%s]", path, tostring(safe(function() return m.Parent:GetFullName() end)), table.concat(tp, " "), table.concat(sp, " ")) end
-            log("probe %s: blend %s two-sided %s skel %s; textures [%s] scalars [%s]", path, tostring(safe(function() return m.BlendMode end)),
-                tostring(safe(function() return m.TwoSided end)), tostring(safe(function() return m.bUsedWithSkeletalMesh end)),
-                table.concat(found, " "), table.concat(sc, " "))
-        else
-            log("probe %s: not found", path)
-        end
+local function local_rec()
+    for key, rec in pairs(APPLIED) do if rec.is_local and valid(rec.pawn) then return rec, key end end
+    return nil
+end
+
+-- Take the local avatar off and put it on again (now, or `delay` seconds later).
+local function rebuild_local(delay, why)
+    local rec, key = local_rec()
+    if key then take_off(key, why) end
+    rebuild_at = os.clock() + (delay or 0)
+    event("rebuild: %s", why)
+end
+
+---------------------------------------------------------------------------------------------
+-- Keys (UE4SS reads them only while the game window is in front)
+---------------------------------------------------------------------------------------------
+local function on_f2()
+    if #PRESET_NAMES == 0 then event("F2: no avatars in avatars.txt"); return end
+    local rec = local_rec()
+    local cur = rec and rec.preset or S.avatar
+    local idx = 0
+    for i, n in ipairs(PRESET_NAMES) do if n == cur then idx = i end end
+    local nxt = PRESET_NAMES[idx % #PRESET_NAMES + 1]
+    if S.enabled ~= "on" then nxt = (idx > 0) and PRESET_NAMES[idx % #PRESET_NAMES + 1] or PRESET_NAMES[1]; write_setting("enabled", "on") end
+    write_setting("avatar", nxt)
+    rebuild_local(0, "F2: next avatar " .. nxt)
+end
+local function on_f3()
+    write_setting("enabled", S.enabled == "on" and "off" or "on")
+    rebuild_local(0, "F3: avatar " .. S.enabled)
+end
+RegisterKeyBind(Key.F2, function() ExecuteInGameThread(function() local ok, e = pcall(on_f2); if not ok then log("F2 failed: %s", tostring(e)) end end) end)
+RegisterKeyBind(Key.F3, function() ExecuteInGameThread(function() local ok, e = pcall(on_f3); if not ok then log("F3 failed: %s", tostring(e)) end end) end)
+
+---------------------------------------------------------------------------------------------
+-- T-pose rebuild: both controllers about at shoulder height (5 to 45 cm below the
+-- head), spread at least 0.8 of the head's height above the floor apart, held for
+-- 1.5 s, at most once every 10 s (as in AtF CustomAvatars).
+---------------------------------------------------------------------------------------------
+local function is_tpose(head, l, r, floor_z)
+    local height = head.Z - floor_z
+    local span = math.sqrt((l.X - r.X) ^ 2 + (l.Y - r.Y) ^ 2)
+    local tpose = height > 80 and span > 0.8 * height and
+        l.Z < head.Z - 5 and l.Z > head.Z - 45 and r.Z < head.Z - 5 and r.Z > head.Z - 45
+    return tpose, height, span
+end
+
+local tp = { since = nil, last = -100, anchor = nil }
+-- Where the head and the motion controllers are; the harness can replace this to fake them.
+local function tpose_sample(rec)
+    rec.tp_parts = rec.tp_parts or {
+        head = comp_named(rec.pawn, "VR Replicated Camera"),
+        left = comp_named(rec.pawn, "Left Grip Motion Controller"),
+        right = comp_named(rec.pawn, "Right Grip Motion Controller"),
+    }
+    local t = rec.tp_parts
+    if not (valid(t.head) and valid(t.left) and valid(t.right)) then return nil end
+    return t.head:K2_GetComponentLocation(), t.left:K2_GetComponentLocation(), t.right:K2_GetComponentLocation(),
+        rec.pawn:K2_GetActorLocation().Z
+end
+
+local function watch_tpose(now, rec)
+    if S.tpose_rebind ~= "on" or S.enabled ~= "on" or not rec or rec.none then tp.since = nil; return end
+    local head, l, r, floor_z = M.tpose_sample(rec)
+    if not head then tp.since = nil; return end
+    local yes, height, span = is_tpose(head, l, r, floor_z)
+    -- Held still: the hands stay within 20 cm of where the hold began.
+    if yes and tp.anchor then
+        local moved = math.max(math.sqrt((l.X - tp.anchor.l.X) ^ 2 + (l.Y - tp.anchor.l.Y) ^ 2 + (l.Z - tp.anchor.l.Z) ^ 2),
+            math.sqrt((r.X - tp.anchor.r.X) ^ 2 + (r.Y - tp.anchor.r.Y) ^ 2 + (r.Z - tp.anchor.r.Z) ^ 2))
+        if moved > 20 then yes = false end
+    end
+    if not yes then tp.since = nil; tp.anchor = nil; return end
+    if not tp.since then tp.since = now; tp.anchor = { l = { X = l.X, Y = l.Y, Z = l.Z }, r = { X = r.X, Y = r.Y, Z = r.Z } } end
+    if now - tp.since >= 1.5 and now - tp.last > 10 then
+        tp.since = nil; tp.anchor = nil; tp.last = now
+        rebuild_local(1, string.format("T-pose held 1.5 s: hands %.0f cm apart at %.0f and %.0f cm below the head, head %.0f cm above the floor",
+            span, head.Z - l.Z, head.Z - r.Z, height))
     end
 end
 
-local function setup()
-    body = comp_named(pawn, "CharacterMesh0")
-    describe_mesh(body, "CharacterMesh0")
-    describe_mesh(comp_named(pawn, "HeadMesh"), "HeadMesh")
-    describe_mesh(comp_named(pawn, "Gloves"), "Gloves")
-    local rel = safe(function() return body:GetRelativeTransform() end)
-    if rel then
-        log("CharacterMesh0 relative T(%.1f %.1f %.1f) R(%.3f %.3f %.3f %.3f) S(%.2f %.2f %.2f)", rel.Translation.X, rel.Translation.Y, rel.Translation.Z,
-            rel.Rotation.X, rel.Rotation.Y, rel.Rotation.Z, rel.Rotation.W, rel.Scale3D.X, rel.Scale3D.Y, rel.Scale3D.Z)
-    end
-    local pl = pawn:K2_GetActorLocation()
-    local pr = pawn:K2_GetActorRotation()
-    if cfg.lights ~= "0" then safe(function()
-        local fwd = pawn:GetActorForwardVector()
-        local la = spawn(pawn, "/Script/Engine.PointLight", { X = pl.X + fwd.X * 150, Y = pl.Y + fwd.Y * 150, Z = pl.Z + 80 }, 0)
-        la.PointLightComponent:SetIntensity(30000)
-        la.PointLightComponent:SetAttenuationRadius(800)
-        local lb = spawn(pawn, "/Script/Engine.PointLight", { X = pl.X - fwd.Y * 150, Y = pl.Y + fwd.X * 150, Z = pl.Z + 80 }, 0)
-        lb.PointLightComponent:SetIntensity(20000)
-        lb.PointLightComponent:SetAttenuationRadius(800)
-    end) end
-    log("pawn %s at (%.0f %.0f %.0f) yaw %.1f", pawn:GetFullName(), pl.X, pl.Y, pl.Z, pr.Yaw)
+---------------------------------------------------------------------------------------------
+-- The desktop panel: a UMG widget in the game viewport. Viewport widgets are drawn
+-- on the desktop window only; the headset shows the 3D scene, not the viewport's
+-- widget layer. Made from the game's own player-debug widget, whose text block holds
+-- our lines.
+---------------------------------------------------------------------------------------------
+local panel = { widget = nil, text = nil, shown_text = nil, failed = false }
 
-    if cfg.dump == "1" and valid(body) then
-        -- Reference pose: the body's mesh on a fresh component with no animation.
-        local asset = safe(function() return body.SkinnedAsset end)
-        if not valid(asset) then log("dump: body mesh unknown, skipped"); goto nodump end
-        local holder = spawn(pawn, "/Script/Engine.Actor", { X = pl.X, Y = pl.Y, Z = pl.Z - 5000 }, 0)
-        local ident = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = 0, Y = 0, Z = 0 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
-        local ref = holder:AddComponentByClass(StaticFindObject("/Script/Engine.SkeletalMeshComponent"), false, ident, false)
-        ref:SetSkeletalMeshAsset(asset)
-        dump_skeleton(ref, [[C:\dev\itr2-mod\dumps\skel-body-ref.txt]], "body ref " .. asset:GetFullName())
-        dump_skeleton(body, [[C:\dev\itr2-mod\dumps\skel-body-live.txt]], "body live")
-        if cfg.avatar then
-            local av = get_asset(cfg.avatar)
-            if valid(av) then
-                local ref2 = holder:AddComponentByClass(StaticFindObject("/Script/Engine.SkeletalMeshComponent"), false, ident, false)
-                ref2:SetSkeletalMeshAsset(av)
-                dump_skeleton(ref2, [[C:\dev\itr2-mod\dumps\skel-avatar-ref.txt]], "avatar ref " .. av:GetFullName())
-            end
+local function panel_lines()
+    local lines = { NAME .. " " .. VERSION }
+    local rec = local_rec()
+    local you
+    if S.enabled ~= "on" then you = "avatar off"
+    elseif rec and not rec.none then you = rec.preset .. (rec.shown and "" or " (starting)")
+    elseif rec and rec.none then you = rec.why or "no avatar"
+    elseif rebuild_at then you = (choice_for(nil, true) or "avatar") .. " (rebuilding)"
+    else
+        local c, why = choice_for(nil, true)
+        you = (c and (c .. " (when you are in a level)")) or why
+    end
+    lines[#lines + 1] = "You: " .. you
+    lines[#lines + 1] = "F2 next avatar   F3 avatar on/off   T-pose 1.5 s: rebuild"
+    for _, r in pairs(APPLIED) do
+        if not r.is_local and valid(r.pawn) then
+            lines[#lines + 1] = (r.player or "Player (name not known yet)") .. ": " .. (r.none and (r.why or "normal body") or r.preset)
         end
     end
-    ::nodump::
-
-    if cfg.probe_mats then pcall(probe_materials) end
-    if cfg.attach == "1" and valid(body) then
-        local ps = safe(function() return pawn.PlayerState end)
-        local pname = valid(ps) and safe(function() return ps:GetPlayerName():ToString() end) or nil
-        local rec = apply(pawn, true, pname)
-        if rec then avatar_comp, avatar_fp = rec.comp, rec.fp end
-    end
-    if cfg.spawn_standin == "1" then
-        -- Solo stand-in for a remote player: a second gameplay pawn, unpossessed,
-        -- 300 cm to the local player's right, facing the same way.
-        local f = pawn:GetActorForwardVector()
-        local pl2 = pawn:K2_GetActorLocation()
-        local yaw = math.deg(math.atan(f.Y, f.X))
-        local cls = "/Game/ITR2/BPs/Player/BP_RadiusPlayerCharacter_Gameplay.BP_RadiusPlayerCharacter_Gameplay_C"
-        standin = safe(function() return spawn(pawn, cls, { X = pl2.X - f.Y * 300, Y = pl2.Y + f.X * 300, Z = pl2.Z + 5 }, yaw) end)
-        log("stand-in pawn %s", valid(standin) and standin:GetFullName() or "FAILED")
-    end
-    if cfg.cam_z and valid(pawn) then
-        -- Flat mode has no HMD, so the camera sits at floor height and the body crouches.
-        local cam = comp_named(pawn, "VR Replicated Camera")
-        if valid(cam) then
-            local rl = cam.RelativeLocation
-            local wz = cam:K2_GetComponentLocation().Z
-            local z = rl.Z + (pawn:K2_GetActorLocation().Z + tonumber(cfg.cam_z) - wz)
-            safe(function() cam:K2_SetRelativeLocation({ X = rl.X, Y = rl.Y, Z = z }, false, {}, true) end)
-            log("camera relative Z set to %.0f (eye %s above the pawn root)", z, cfg.cam_z)
-        end
-    end
-
-
+    if #PRESET_NAMES == 0 then lines[#lines + 1] = "! no avatars listed in avatars.txt" end
+    return lines
 end
 
--- Motion between captures, so the body has something to follow.
-local function move()
-    move_step = move_step + 1
-    local cam = comp_named(pawn, "VR Replicated Camera")
-    local phase = move_step % 4
-    if valid(cam) then
-        -- Flat mode has no HMD: offset the camera component the IK follows.
-        local z = ({ 0, -40, -70, -20 })[phase + 1]
-        local y = ({ 0, 20, -20, 0 })[phase + 1]
-        safe(function() cam:K2_SetRelativeLocation({ X = 0, Y = y, Z = 160 + z }, false, {}, true) end)
+-- The game's widget centres its text; ours is left-aligned on a dark box pinned to
+-- the top left corner, so it reads over any scene.
+local function style_panel(w)
+    safe(function() w.Ping_txt:SetText(FText("")) end)
+    safe(function() w.TextBlock:SetText(FText("")) end)
+    safe(function() w.PlayerName_txt:SetJustification(0) end) -- left
+    -- The text's enclosing Border (the widget's box), found by walking up from the text.
+    local b = safe(function() return w.PlayerName_txt end)
+    for _ = 1, 6 do
+        if not valid(b) then break end
+        if b:GetClass():GetFName():ToString() == "Border" then break end
+        b = safe(function() return b:GetParent() end)
     end
-    for side, sy in pairs({ ["Left Grip Motion Controller"] = -1, ["Right Grip Motion Controller"] = 1 }) do
-        local mc = comp_named(pawn, side)
-        if valid(mc) then
-            local hx = ({ 30, 50, 20, 40 })[phase + 1]
-            local hz = ({ 100, 140, 80, 160 })[phase + 1]
-            safe(function() mc:K2_SetRelativeLocation({ X = hx, Y = sy * 30, Z = hz }, false, {}, true) end)
+    if valid(b) and b:GetClass():GetFName():ToString() == "Border" then
+        safe(function() b:SetBrushColor({ R = 0, G = 0, B = 0, A = 0.6 }) end)
+        safe(function() b:SetPadding({ Left = 10, Top = 6, Right = 10, Bottom = 6 }) end)
+        local slot = safe(function() return b.Slot end)
+        if valid(slot) then
+            safe(function() slot:SetAnchors({ Minimum = { X = 0, Y = 0 }, Maximum = { X = 0, Y = 0 } }) end)
+            safe(function() slot:SetAlignment({ X = 0, Y = 0 }) end)
+            safe(function() slot:SetPosition({ X = 12, Y = 12 }) end)
+            safe(function() slot:SetAutoSize(true) end)
         end
+        vlog("panel: border slot %s", valid(slot) and slot:GetClass():GetFName():ToString() or "none")
     end
-    safe(function()
-        local r = pawn:K2_GetActorRotation()
-        pawn:K2_SetActorRotation({ Pitch = 0, Yaw = r.Yaw + 25, Roll = 0 }, true)
-    end)
-    for k = 1, 10 do safe(function() pawn:AddMovementInput(pawn:GetActorForwardVector(), 1.0, true) end) end
-    log("move step %d (camera offset phase %d)", move_step, phase)
 end
 
--- Numbers behind each frame: does the avatar sit on the body's bones, and do
--- the holsters still ride their sockets?
-local HOLSTERS = { { "BPC_Vest_Slot", "VestSocket" }, { "BPC_BackpackHolster", "spine_05" },
-    { "Head_Slot_Parent", "Head" }, { "Mouth_Slot_Parent", "headSocket" } }
-local function report(idx)
-    local function d(a, b) return math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) end
-    local parts = {}
-    for _, bn in ipairs({ "pelvis", "Head", "hand_l", "hand_r", "foot_l", "foot_r" }) do
-        local b = body:GetSocketLocation(FName(bn))
-        local line = string.format("%s body(%.0f %.0f %.0f)", bn, b.X, b.Y, b.Z)
-        if valid(avatar_comp) then
-            local a = avatar_comp:GetSocketLocation(FName(bn))
-            line = line .. string.format(" avatar(%.0f %.0f %.0f) off %.1f", a.X, a.Y, a.Z, d(a, b))
-        end
-        parts[#parts + 1] = line
+local function panel_update()
+    local text = table.concat(panel_lines(), "\n")
+    panel.text = text
+    if S.overlay ~= "on" then
+        if valid(panel.widget) then safe(function() panel.widget:RemoveFromParent() end); panel.widget = nil end
+        return
     end
-    log("frame %d bones: %s", idx, table.concat(parts, "; "))
-    local hp = {}
-    for _, h in ipairs(HOLSTERS) do
-        local c = comp_named(pawn, h[1])
-        if valid(c) then
-            local cl = c:K2_GetComponentLocation()
-            local sl = body:GetSocketLocation(FName(h[2]))
-            local par = safe(function() return c:GetAttachParent():GetFName():ToString() end) or "?"
-            hp[#hp + 1] = string.format("%s on %s: %.1f cm from %s (at %.0f %.0f %.0f)", h[1], par, d(cl, sl), h[2], cl.X, cl.Y, cl.Z)
+    if panel.failed then return end
+    if not valid(panel.widget) then
+        local pc = FindFirstOf("PlayerController")
+        if not valid(pc) then return end
+        local cls = StaticFindObject("/Game/ITR2/BPs/Player/WBP_PlayerDebug.WBP_PlayerDebug_C")
+        if not valid(cls) then get_asset("/Game/ITR2/BPs/Player/WBP_PlayerDebug.WBP_PlayerDebug_C"); cls = StaticFindObject("/Game/ITR2/BPs/Player/WBP_PlayerDebug.WBP_PlayerDebug_C") end
+        if not valid(cls) then
+            safe(function() LoadAsset("/Game/ITR2/BPs/Player/WBP_PlayerDebug.WBP_PlayerDebug_C") end)
+            cls = StaticFindObject("/Game/ITR2/BPs/Player/WBP_PlayerDebug.WBP_PlayerDebug_C")
         end
+        if not valid(cls) then panel.failed = true; log("panel: the game's text widget was not found; the panel is off (status.md has the same lines)"); return end
+        local wbl = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
+        local w = safe(function() return wbl:Create(pc, cls, pc) end)
+        if not valid(w) then panel.failed = true; log("panel: could not create the widget; the panel is off"); return end
+        style_panel(w)
+        safe(function() w:AddToViewport(1000) end)
+        safe(function() w:SetAlignmentInViewport({ X = 0, Y = 0 }) end)
+        safe(function() w:SetPositionInViewport({ X = 12, Y = 12 }, true) end)
+        panel.widget = w
+        panel.shown_text = nil
+        vlog("panel created: %s", w:GetFullName())
     end
-    log("frame %d holsters: %s", idx, table.concat(hp, "; "))
-    log("frame %d body visible-in-main-pass %s, anim %s, avatar anim %s", idx, tostring(safe(function() return body.bRenderInMainPass end)),
-        tostring(safe(function() return body:GetAnimInstance():GetFName():ToString() end)),
-        tostring(safe(function() return avatar_comp:GetAnimInstance():GetFullName() end)))
+    if panel.shown_text ~= text then
+        safe(function() panel.widget.PlayerName_txt:SetText(FText(text)) end)
+        panel.shown_text = text
+    end
 end
 
--- First person: a capture component owned by the pawn and attached to its VR
--- camera, so owner-no-see / owner-only-see apply as in the player's own view.
-local fp_cap = nil
-local function fp_shot(idx)
-    local cam = comp_named(pawn, "VR Replicated Camera")
-    if not valid(cam) then log("fp: no camera"); return end
-    local pc = FindFirstOf("PlayerController")
-    local krl = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
-    if not valid(capture_rt) then capture_rt = krl:CreateRenderTarget2D(pc, 1280, 720, 2, { R = 0, G = 0, B = 0, A = 1 }, false, false) end
-    if not valid(fp_cap) then
-        local ident = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = 0, Y = 0, Z = 0 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
-        fp_cap = pawn:AddComponentByClass(StaticFindObject("/Script/Engine.SceneCaptureComponent2D"), true, ident, false)
-        fp_cap:K2_AttachToComponent(cam, FName("None"), 2, 2, 2, false)
-        fp_cap.bCaptureEveryFrame = false
-        fp_cap.bCaptureOnMovement = false
-        fp_cap.CaptureSource = 2
-        fp_cap.FOVAngle = 100
-        fp_cap.TextureTarget = capture_rt
+---------------------------------------------------------------------------------------------
+-- status.md: rewritten every five seconds; starts with what the panel shows.
+---------------------------------------------------------------------------------------------
+local function write_status()
+    local out = { "# " .. NAME .. " status, " .. os.date("%Y-%m-%d %H:%M:%S"), "", "## Panel", "", "```" }
+    out[#out + 1] = panel.text or table.concat(panel_lines(), "\n")
+    out[#out + 1] = "```"
+    out[#out + 1] = ""
+    out[#out + 1] = "## Players"
+    out[#out + 1] = ""
+    local any = false
+    for key, r in pairs(APPLIED) do
+        any = true
+        out[#out + 1] = string.format("- %s (%s): %s%s", r.player or "unnamed", r.is_local and "you" or "other",
+            r.none and (r.why or "normal body") or r.preset, r.none and "" or (r.shown and ", shown" or ", waiting to follow the body"))
     end
-    local pitch = tonumber(cfg.fp_pitch or "-50") or -50
-    fp_cap:K2_SetRelativeRotation({ Pitch = pitch, Yaw = 0, Roll = 0 }, false, {}, true)
-    set_exposure(fp_cap, tonumber(cfg.ev or "1") or 1)
-    -- A scene capture applies neither owner-no-see nor only-owner-see as the
-    -- player's own view does (verified: the full avatar shows, the owner copy
-    -- does not), so emulate the owner's view: hide the full avatar and let the
-    -- owner copy render for this capture only.
-    safe(function() fp_cap:ClearHiddenComponents() end)
-    if valid(avatar_fp) and valid(avatar_comp) then
-        safe(function() fp_cap:HideComponent(avatar_comp) end)
-        safe(function() avatar_fp:SetOnlyOwnerSee(false) end)
+    if not any then out[#out + 1] = "- none yet (the main menu, or a level still loading)" end
+    out[#out + 1] = ""
+    out[#out + 1] = "## Settings"
+    out[#out + 1] = ""
+    for _, k in ipairs({ "avatar", "enabled", "overlay", "first_person_body", "hide_head", "tpose_rebind", "log_verbose" }) do
+        out[#out + 1] = string.format("- %s = %s", k, tostring(S[k]))
     end
-    if cfg.fp_diag == "1" and idx == 0 then
-        -- Which component shows near the camera? Hide each in turn.
-        local pc0 = FindFirstOf("PlayerController")
-        local krl0 = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
-        for _, pair in ipairs({ { "nofull", avatar_comp }, { "nocopy", avatar_fp } }) do
-            if valid(pair[2]) then
-                safe(function() fp_cap:ClearHiddenComponents() end)
-                safe(function() fp_cap:HideComponent(pair[2]) end)
-                fp_cap:CaptureScene()
-                krl0:ExportRenderTarget(pc0, capture_rt, SHOTDIR, string.format("%s-fp-%s.png", cfg.shotname or "avatar", pair[1]))
-            end
-        end
-        safe(function() fp_cap:ClearHiddenComponents() end)
-        if valid(avatar_fp) and valid(avatar_comp) then safe(function() fp_cap:HideComponent(avatar_comp) end) end
-    end
-    fp_cap:CaptureScene()
-    if valid(avatar_fp) then safe(function() avatar_fp:SetOnlyOwnerSee(true) end) end
-    local name = string.format("%s-fp-%02d.png", cfg.shotname or "avatar", idx)
-    krl:ExportRenderTarget(pc, capture_rt, SHOTDIR, name)
-    local cl = cam:K2_GetComponentLocation()
-    log("capture: %s first person from camera (%.0f %.0f %.0f) pitch %d", name, cl.X, cl.Y, cl.Z, pitch)
+    out[#out + 1] = "- avatars in avatars.txt: " .. (#PRESET_NAMES > 0 and table.concat(PRESET_NAMES, ", ") or "none")
+    out[#out + 1] = "- panel: " .. (panel.failed and "FAILED (see the session log)" or (valid(panel.widget) and "drawn" or (S.overlay == "on" and "not yet" or "off")))
+    out[#out + 1] = ""
+    out[#out + 1] = "## Recent events"
+    out[#out + 1] = ""
+    for _, e in ipairs(EVENTS) do out[#out + 1] = "- " .. e end
+    out[#out + 1] = ""
+    out[#out + 1] = "The full log of this session: " .. session_name
+    local f = io.open(MODDIR .. "status.md", "w")
+    if f then f:write(table.concat(out, "\n"), "\n"); f:close() end
 end
 
-local function holster_report(tag)
-    local list = {}
-    for _, cls in ipairs({ "RadiusHolsterComponent", "AttachmentSlotComponent" }) do
-        for _, c in ipairs(FindAllOf(cls) or {}) do
-            if safe(function() return c:GetOwner() == pawn end) then
-                local held = {}
-                safe(function()
-                    local h = c:GetHolstered()
-                    for _, a in ipairs(h) do if valid(a) then held[#held + 1] = a:GetFName():ToString() end end
-                end)
-                safe(function()
-                    local a = c.HolsteredActor
-                    if valid(a) then held[#held + 1] = "HolsteredActor=" .. a:GetFName():ToString() end
-                end)
-                if #held > 0 or cfg.holster_verbose == "1" then
-                    list[#list + 1] = c:GetFName():ToString() .. "[" .. table.concat(held, ",") .. "]"
-                end
+---------------------------------------------------------------------------------------------
+-- Settings and avatars.txt changes, picked up within two seconds
+---------------------------------------------------------------------------------------------
+local function poll_files()
+    local text = read_file(SETTINGS_PATH)
+    if text and text ~= settings_text then
+        local old = S
+        S = load_settings()
+        local changed = {}
+        for k, v in pairs(S) do if old[k] ~= v then changed[#changed + 1] = k .. " = " .. v end end
+        if #changed > 0 then
+            event("settings.txt: %s", table.concat(changed, ", "))
+            if old.avatar ~= S.avatar or old.enabled ~= S.enabled or old.hide_head ~= S.hide_head then
+                rebuild_local(0, "settings changed")
+            elseif old.first_person_body ~= S.first_person_body then
+                local rec = local_rec()
+                if rec and not rec.none and rec.shown then show(rec, true) end
             end
         end
     end
-    log("holsters %s: %s", tag, #list > 0 and table.concat(list, " ") or "all empty")
-end
-
--- Put the nearest loose item into a holster through the game's own container code.
-local function holster_test()
-    local pl = pawn:K2_GetActorLocation()
-    local best, bd = nil, 1e18
-    for _, a in ipairs(FindAllOf("RadiusItemBase") or {}) do
-        local ok, l = pcall(function() return a:K2_GetActorLocation() end)
-        if ok and l then
-            local d = (l.X - pl.X) ^ 2 + (l.Y - pl.Y) ^ 2 + (l.Z - pl.Z) ^ 2
-            local att = safe(function() return a:GetAttachParentActor() end)
-            if d < bd and not valid(att) then best, bd = a, d end
-        end
-    end
-    -- Prefer something that belongs in a holster: a gun, then a magazine.
-    for _, cls in ipairs({ "RadiusFirearmBase" }) do
-        local fb, fd = nil, 1e18
-        for _, a in ipairs(FindAllOf(cls) or {}) do
-            local ok, l = pcall(function() return a:K2_GetActorLocation() end)
-            local att = safe(function() return a:GetAttachParentActor() end)
-            if ok and l and not valid(att) then
-                local d = (l.X - pl.X) ^ 2 + (l.Y - pl.Y) ^ 2 + (l.Z - pl.Z) ^ 2
-                if d < fd then fb, fd = a, d end
-            end
-        end
-        if valid(fb) then best, bd = fb, fd; break end
-    end
-    if not valid(best) then log("holster test: no loose item found"); return end
-    log("holster test: nearest loose item %s at %.0f cm", best:GetFullName(), math.sqrt(bd))
-    local cs = FindFirstOf("RadiusContainerSubsystem")
-    local cands = {}
-    for _, cls in ipairs({ "RadiusHolsterComponent", "AttachmentSlotComponent" }) do
-        for _, c in ipairs(FindAllOf(cls) or {}) do
-            local o = safe(function() return c:GetOwner() end)
-            local mine = valid(o) and (o == pawn or safe(function() return o:GetAttachParentActor() == pawn end) == true
-                or safe(function() return o:GetAttachParentActor():GetAttachParentActor() == pawn end) == true)
-            local busy = safe(function() return valid(c.HolsteredActor) end) == true
-            local cn = safe(function() return c:GetFName():ToString() end) or ""
-            local onpawn = (o == pawn)
-            if mine and not busy and not cn:find("Head") and not cn:find("Mouth") then
-                if onpawn then cands[#cands + 1] = c else table.insert(cands, 1, c) end
-            end
-        end
-    end
-    log("holster test: %d empty containers on the player", #cands)
-    for _, h in ipairs(cands) do
-        local hn = safe(function() return h:GetOwner():GetFName():ToString() .. "." .. h:GetFName():ToString() end) or "?"
-        if valid(h) then
-            local ok = safe(function() return cs:PutItemToContainer(h, best) end)
-            log("holster test: PutItemToContainer(%s, %s) -> %s", hn, best:GetFName():ToString(), tostring(ok))
-            if ok == true then
-                state.holster_item = best; state.holster_name = hn
-                break
-            end
-        end
+    local at = read_file(MODDIR .. "avatars.txt")
+    if at and at ~= avatars_text then
+        load_avatars()
+        event("avatars.txt changed: every avatar is put on again")
+        for key in pairs(APPLIED) do take_off(key, "avatars.txt changed") end
     end
 end
 
--- Why are captures black in a real level? Try a plain engine cube, base colour,
--- and with every post-process volume switched off.
-local function captest(cl, yaw)
-    local name = cfg.shotname or "avatar"
-    local fwd = { X = math.cos(math.rad(yaw)), Y = math.sin(math.rad(yaw)) }
-    local cube = spawn(pawn, "/Script/Engine.StaticMeshActor", { X = cl.X + fwd.X * 150, Y = cl.Y + fwd.Y * 150, Z = cl.Z - 20 }, 0)
-    safe(function()
-        cube.StaticMeshComponent:SetMobility(2)
-        cube.StaticMeshComponent:SetStaticMesh(StaticFindObject("/Engine/BasicShapes/Cube.Cube") or LoadAsset("/Engine/BasicShapes/Cube.Cube"))
-    end)
-    log("captest cube %s mesh %s", tostring(valid(cube)), tostring(safe(function() return cube.StaticMeshComponent.StaticMesh:GetFullName() end)))
-    capture(name .. "-ct-cube.png", cl, yaw, 0, cube)
-    cfg.capsrc = "7"; capture(name .. "-ct-cube-base.png", cl, yaw, 0, cube); cfg.capsrc = "2"
-    local off = {}
-    for _, v in ipairs(FindAllOf("PostProcessVolume") or {}) do
-        if safe(function() return v.bEnabled end) then
-            local blends = safe(function() return v.Settings.WeightedBlendables.Array:GetArrayNum() end)
-            log("pp volume %s unbound %s blendables %s", v:GetFullName(), tostring(safe(function() return v.bUnbound end)), tostring(blends))
-            v.bEnabled = false; off[#off + 1] = v
-        end
-    end
-    capture(name .. "-ct-cube-nopp.png", cl, yaw, 0, cube)
-    capture(name .. "-ct-scene-nopp.png", cl, yaw, 0, nil)
-    for _, v in ipairs(off) do v.bEnabled = true end
-    local ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
-    for _, cv in ipairs({ "r.SceneCapture.CullByDetailMode", "r.DefaultFeature.AutoExposure", "r.Lumen.DiffuseIndirect.Allow", "r.EyeAdaptation.ExponentialTransitionDistance", "r.SceneRendering" }) do
-        log("cvar %s = %s", cv, tostring(safe(function() return ksl:GetConsoleVariableIntValue(cv) end)))
-    end
-end
+---------------------------------------------------------------------------------------------
+-- The loop: four times a second, on the game thread. Nothing here is per frame.
+---------------------------------------------------------------------------------------------
+local MM = {
+    VERSION = VERSION, MODDIR = MODDIR, HARNESS = HARNESS, cfg = function() return cfg end, S = function() return S end,
+    log = log, safe = safe, valid = valid, get_asset = get_asset, comp_named = comp_named,
+    apply = apply, take_off = take_off, show = show, watch_pawns = watch_pawns, local_rec = local_rec,
+    on_f2 = on_f2, on_f3 = on_f3, is_tpose = is_tpose, tpose_sample = tpose_sample,
+    panel = panel, panel_lines = panel_lines, write_status = write_status, presets = function() return PRESET_NAMES end,
+}
+for k, v in pairs(MM) do M[k] = v end
+M.style_panel = style_panel
 
--- Gear fit check: does the avatar cover the vest and pouches? Per view angle:
---   A  the scene as others see it (for the eye)
---   C  the gear actors alone, on black
---   E  the gear plus the avatar painted black, nothing else
---   F  the gear plus the stock game body painted black (the reference: gear
---      behind the torso is hidden by any body)
--- Painting the occluder black makes the test independent of its colours (the
--- stock jacket is the same beige as the straps). tools/gear_visibility.py
--- counts the gear pixels of C that E (or F) leaves unchanged.
-local function gear_actors(owner)
-    local out = {}
-    for _, a in ipairs(FindAllOf("Actor") or {}) do
-        local top, p, n = nil, a, 0
-        while n < 8 do
-            local up = safe(function() return p:GetAttachParentActor() end)
-            if not valid(up) then break end
-            top, p, n = up, up, n + 1
-        end
-        if top == owner and a ~= owner then out[#out + 1] = a end
-    end
-    return out
-end
-
-local function gear_shots(idx, who, tag)
-    local rec = APPLIED[who:GetFullName()]
-    if not rec or rec.none then log("gear %s: no avatar", tag); return end
-    local gear = gear_actors(who)
-    local names = {}
-    for _, a in ipairs(gear) do names[#names + 1] = a:GetFName():ToString() end
-    log("gear %s: %d attached actors: %s", tag, #gear, table.concat(names, " "))
-    local bm = comp_named(who, "CharacterMesh0")
-    local chest = valid(bm) and bm:GetSocketLocation(FName("spine_04")) or who:K2_GetActorLocation()
-    local f = who:GetActorForwardVector()
-    local yaw0 = math.deg(math.atan(f.Y, f.X))
-    local d = tonumber(cfg.gear_distance or "130") or 130
-    local name = cfg.shotname or "avatar"
-    local kml = StaticFindObject("/Script/Engine.Default__KismetMaterialLibrary")
-    local black = kml:CreateDynamicMaterialInstance(who, get_asset("/Game/ITR2/Art/Characters/Player/Body/Body_01/Material/BaseMaterial.BaseMaterial"), FName("ItR2GearBlack"), 0)
-    local btex = get_asset("/Engine/EngineResources/Black.Black")
-    if valid(black) and valid(btex) then black:SetTextureParameterValue(FName("Color"), btex) end
-    -- Paint components black (and shadowless) for one capture, then restore them.
-    local function painted(comps, fn)
-        local saved = {}
-        for _, c in ipairs(comps) do
-            if valid(c) then
-                local mats = {}
-                for i = 0, (c:GetNumMaterials() or 0) - 1 do mats[i] = c:GetMaterial(i); c:SetMaterial(i, black) end
-                saved[#saved + 1] = { c = c, mats = mats, main = c.bRenderInMainPass, depth = c.bRenderInDepthPass, shadow = c.CastShadow }
-                c:SetRenderInMainPass(true); c:SetRenderInDepthPass(true); c:SetCastShadow(false)
-            end
-        end
-        fn()
-        for _, s_ in ipairs(saved) do
-            for i, m in pairs(s_.mats) do s_.c:SetMaterial(i, m) end
-            s_.c:SetRenderInMainPass(s_.main); s_.c:SetRenderInDepthPass(s_.depth); s_.c:SetCastShadow(s_.shadow)
-        end
-    end
-    local function only(file, comps, cpos, yaw)
-        capture(file, cpos, yaw, 0, nil) -- positions the capture actor
-        local cc = capture_actor.CaptureComponent2D
-        safe(function() cc:ClearShowOnlyComponents() end)
-        for _, a in ipairs(gear) do safe(function() cc:ShowOnlyActorComponents(a, true) end) end
-        for _, c in ipairs(comps) do if valid(c) then safe(function() cc:ShowOnlyComponent(c) end) end end
-        cc.PrimitiveRenderMode = 2
-        set_exposure(cc, tonumber(cfg.ev or "1") or 1)
-        cc:CaptureScene()
-        StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary"):ExportRenderTarget(FindFirstOf("PlayerController"), capture_rt, SHOTDIR, file)
-        cc.PrimitiveRenderMode = 0
-        safe(function() cc:ClearShowOnlyComponents() end)
-    end
-    local av = { rec.comp }
-    local stock = { bm, comp_named(who, "HeadMesh"), comp_named(who, "Gloves") }
-    for _, off in ipairs({ 0, 45, 90, -45, -90 }) do
-        local yy = math.rad(yaw0 + off)
-        local cpos = { X = chest.X + math.cos(yy) * d, Y = chest.Y + math.sin(yy) * d, Z = chest.Z - 5 }
-        local yaw = yaw0 + off + 180
-        local base = string.format("%s-%02d-gear-%s-%s", name, idx, tag, off < 0 and ("m" .. -off) or tostring(off))
-        if valid(rec.fp) then rec.fp:SetVisibility(false, true) end -- the owner copy is the same body without the head
-        capture(base .. "-A.png", cpos, yaw, 0, nil)
-        only(base .. "-C.png", {}, cpos, yaw)
-        painted(av, function() only(base .. "-E.png", av, cpos, yaw) end)
-        painted(stock, function() only(base .. "-F.png", stock, cpos, yaw) end)
-        if valid(rec.fp) then rec.fp:SetVisibility(true, true) end
-    end
-    log("gear %s: captures done", tag)
-end
-
-local function third_person_shot(idx)
-    -- The watcher, not setup, dresses the pawn when attach is not set (as in real play).
-    local rec = valid(pawn) and APPLIED[pawn:GetFullName()]
-    if rec and not rec.none then avatar_comp, avatar_fp = rec.comp, rec.fp end
-    pcall(report, idx)
-    if cfg.engine_shot == "1" then
-        -- The engine's own screenshot of the game viewport (written by the game, not a desktop capture).
-        console("HighResShot 1280x720")
-        safe(function()
-            log("worlds: pawn %s, capture %s, pc %s", pawn:GetWorld():GetFullName(),
-                valid(capture_actor) and capture_actor:GetWorld():GetFullName() or "none", FindFirstOf("PlayerController"):GetFullName())
-        end)
-        log("engine screenshot requested for frame %d", idx)
-    end
-    if cfg.gearfit == "1" and idx == tonumber(cfg.gear_frame or "1") then
-        local ok, err = pcall(gear_shots, idx, pawn, "local"); if not ok then log("gear capture failed: %s", tostring(err)) end
-        if valid(standin) then ok, err = pcall(gear_shots, idx, standin, "standin"); if not ok then log("gear capture failed: %s", tostring(err)) end end
-    end
-    if cfg.fp == "1" then local ok, err = pcall(fp_shot, idx); if not ok then log("fp capture failed: %s", tostring(err)) end end
-    if valid(state.holster_item) then
-        local a = state.holster_item
-        local l = a:K2_GetActorLocation()
-        local par = safe(function() return a:GetAttachParentActor():GetFName():ToString() end) or "none"
-        local pc_ = safe(function() return a:GetRootComponent():GetAttachParent():GetFName():ToString() end) or "none"
-        log("frame %d holstered item %s at (%.0f %.0f %.0f), attached to actor %s component %s", idx, a:GetFName():ToString(), l.X, l.Y, l.Z, par, pc_)
-    end
-    if valid(state.holster_item) then
-        local a = state.holster_item
-        local l = a:K2_GetActorLocation()
-        local f = pawn:GetActorForwardVector()
-        local yaw0 = math.deg(math.atan(f.Y, f.X))
-        for k, off in ipairs({ 0, 70, -70 }) do
-            local yy = math.rad(yaw0 + off)
-            local cpos = { X = l.X + math.cos(yy) * 90, Y = l.Y + math.sin(yy) * 90, Z = l.Z + 20 }
-            capture(string.format("%s-%02d-holster%d.png", cfg.shotname or "avatar", idx, k), cpos, yaw0 + off + 180, -12, nil)
-        end
-    end
-    local loc = body and body:K2_GetComponentLocation() or pawn:K2_GetActorLocation()
-    local fwd = pawn:GetActorForwardVector()
-    local yaw = math.deg(math.atan(fwd.Y, fwd.X))
-    local d = tonumber(cfg.shot_distance or "260") or 260
-    local mid = body and body:GetSocketLocation(FName("spine_03")) or loc
-    local cl = { X = loc.X + fwd.X * d, Y = loc.Y + fwd.Y * d, Z = mid.Z + 30 }
-    local name = cfg.shotname or "avatar"
-    local only = (cfg.showonly ~= "0") and pawn or nil
-    capture(string.format("%s-%02d.png", name, idx), cl, yaw + 180, -12, only)
-    -- And from the side, to judge depth.
-    local sl = { X = loc.X - fwd.Y * d, Y = loc.Y + fwd.X * d, Z = mid.Z + 30 }
-    capture(string.format("%s-%02d-side.png", name, idx), sl, yaw - 90, -12, only)
-    if idx == 0 then capture(string.format("%s-%02d-scene.png", name, idx), cl, yaw + 180, -12, nil) end
-    if valid(standin) then
-        local sl2 = standin:K2_GetActorLocation()
-        local sf = standin:GetActorForwardVector()
-        local syaw = math.deg(math.atan(sf.Y, sf.X))
-        local sm = comp_named(standin, "CharacterMesh0")
-        local sz = valid(sm) and sm:GetSocketLocation(FName("spine_03")).Z or sl2.Z + 100
-        capture(string.format("%s-%02d-standin.png", name, idx), { X = sl2.X + sf.X * d, Y = sl2.Y + sf.Y * d, Z = sz + 30 }, syaw + 180, -12, nil)
-        local rec = APPLIED[standin:GetFullName()]
-        log("frame %d stand-in: avatar %s, owner copy %s, head hidden %s", idx, rec and tostring(rec.preset) or "not yet",
-            tostring(rec and rec.fp ~= nil), tostring(rec and rec.comp and safe(function() return rec.comp:IsBoneHiddenByName(FName("Head")) end)))
-    end
-    if idx == 0 and cfg.captest == "1" then local ok, err = pcall(captest, cl, yaw + 180); if not ok then log("captest failed: %s", tostring(err)) end end
-    if idx == 0 and cfg.ev_sweep then
-        local keep = cfg.ev
-        for ev in cfg.ev_sweep:gmatch("[^,]+") do
-            cfg.ev = ev
-            if cfg.src_sweep then
-                for src in cfg.src_sweep:gmatch("[^,]+") do
-                    cfg.capsrc = src
-                    capture(string.format("%s-src%s-scene.png", name, src), cl, yaw + 180, -12, nil)
-                    capture(string.format("%s-src%s-front.png", name, src), cl, yaw + 180, -12, pawn)
-                end
-                cfg.capsrc = "2"
-            end
-            capture(string.format("%s-ev%s-scene.png", name, ev), cl, yaw + 180, -12, nil)
-            capture(string.format("%s-ev%s-front.png", name, ev), cl, yaw + 180, -12, pawn)
-        end
-        cfg.ev = keep
-    end
-end
-
-LoopAsync(1000, function()
-    local t = os.time() - state.t0
+local tick = 0
+LoopAsync(250, function()
+    tick = tick + 1
+    local now = tick * 0.25
     ExecuteInGameThread(function()
-        local p = find_pawn()
-        if state.phase == "menu" then
-            if t % 10 == 0 then
-                local w = safe(function() return FindFirstOf("World") end)
-                log("t=%d world %s pawn %s", t, valid(w) and w:GetFullName() or "nil", valid(p) and p:GetClass():GetFullName() or "nil")
-            end
-            if valid(p) then
-                local cn = p:GetClass():GetFName():ToString()
-                if cn:find("Gameplay") then
-                    state.phase = "wait"; state.pawn_at = os.time(); pawn = p
-                    log("gameplay pawn %s at %ds", p:GetFullName(), t)
-                elseif cfg.continue_profile and not state.opened and t >= 12 then
-                    -- Load the profile's latest single-player save, as the menu's Continue does.
-                    state.opened = true
-                    local gds = FindFirstOf("RadiusGameDataSubsystem")
-                    local prof = tonumber(cfg.continue_profile) or 0
-                    local ok = safe(function() return gds:Continue(prof, true) end)
-                    log("Continue(profile %d, single) -> %s", prof, tostring(ok))
-                    if ok ~= true then
-                        ok = safe(function() return gds:Continue(prof + 1, true) end)
-                        log("Continue(profile %d, single) -> %s", prof + 1, tostring(ok))
-                    end
-                elseif cfg.spawn_pawn == "1" and not state.opened and t >= 12 then
-                    -- No save-free way into a gameplay level: spawn the gameplay
-                    -- character in the menu, in front of the menu camera.
-                    state.opened = true
-                    local cls = get_asset("/Game/ITR2/BPs/Player/BP_RadiusPlayerCharacter_Gameplay.BP_RadiusPlayerCharacter_Gameplay_C")
-                    local ml, mr = p:K2_GetActorLocation(), p:K2_GetActorRotation()
-                    local yaw = math.rad(mr.Yaw)
-                    local d = tonumber(cfg.spawn_distance or "250") or 250
-                    local loc = { X = ml.X + math.cos(yaw) * d, Y = ml.Y + math.sin(yaw) * d, Z = ml.Z }
-                    local h = math.rad(mr.Yaw + 180) / 2
-                    local xf = { Rotation = { X = 0, Y = 0, Z = math.sin(h), W = math.cos(h) }, Translation = loc, Scale3D = { X = 1, Y = 1, Z = 1 } }
-                    local a = safe(function()
-                        local x = gs():BeginDeferredActorSpawnFromClass(p, cls, xf, 1, nil, 0)
-                        gs():FinishSpawningActor(x, xf, 0)
-                        return x
-                    end)
-                    log("spawned gameplay pawn %s at (%.0f %.0f %.0f), menu pawn at (%.0f %.0f %.0f) yaw %.0f", valid(a) and a:GetFullName() or "nil",
-                        loc.X, loc.Y, loc.Z, ml.X, ml.Y, ml.Z, mr.Yaw)
-                    if valid(a) then
-                        if cfg.possess == "1" then
-                            local pc = FindFirstOf("PlayerController")
-                            safe(function() pc:Possess(a) end)
-                            log("possessed by %s", pc:GetFullName())
-                        end
-                        state.phase = "wait"; state.pawn_at = os.time(); pawn = a
-                    end
-                elseif cfg.open_level and cfg.open_level ~= "" and not state.opened and t >= 12 then
-                    state.opened = true
-                    console("open " .. cfg.open_level)
-                end
-            end
-        end
-        if (state.phase == "wait" or state.phase == "run") and cfg.close_menu == "1" then
-            -- Test runs only (close_menu=1): the game opens its in-game menu when the
-            -- flat window loses focus (or no headset is worn); the menu darkens the
-            -- world and hides the player. In real play the menu must stay usable.
-            local ims = FindFirstOf("RadiusIngameMenuSubsystem")
-            local open = valid(ims) and safe(function() return ims:IsInIngameMenu() end)
-            if open == true then
-                safe(function() ims:SwitchIngameMenu(false) end)
-                state.menu_closes = (state.menu_closes or 0) + 1
-                log("in-game menu was open; closed it (%d)", state.menu_closes)
-            end
-        end
-        if (state.phase == "run" or (state.phase == "wait" and state.ready_at)) and cfg.cam_z and valid(pawn) and cfg.cam_hold ~= "0" then
-            local cam = comp_named(pawn, "VR Replicated Camera")
-            if valid(cam) then
-                local rl = cam.RelativeLocation
-                -- cam_z is the eye height above the pawn's root (its feet in the hub);
-                -- the camera's parent sits at a varying offset, so correct in world space.
-                local wz = cam:K2_GetComponentLocation().Z
-                local target = pawn:K2_GetActorLocation().Z + tonumber(cfg.cam_z)
-                local z = rl.Z + (target - wz)
-                if math.abs(target - wz) > 1 then
-                    state.cam_resets = (state.cam_resets or 0) + 1
-                    if state.cam_resets <= 5 then log("camera world Z %.0f, target %.0f: relative Z %.0f -> %.0f", wz, target, rl.Z, z) end
-                    safe(function() cam:K2_SetRelativeLocation({ X = rl.X, Y = rl.Y, Z = z }, false, {}, true) end)
-                end
-            end
-        end
-        if state.phase == "run" and cfg.watch ~= "0" and (os.time() % 2 == 0) then
-            local ok, err = pcall(watch_pawns)
-            if not ok then log("watch failed: %s", tostring(err)) end
-        end
-        if state.phase == "menu" then
-        elseif state.phase == "wait" then
-            if not valid(pawn) then pawn = p end -- keeps a spawned pawn
-            -- The game's own "level loaded" steps (WorldReady, PlayerReady, SpawnersReady, ShadersReady).
-            local ready = true
-            if cfg.wait_ready == "1" then
-                local trg = FindFirstOf("LevelLoadedEventTrigger")
-                ready = valid(trg) and safe(function() return trg:IsAllStepsReady() end) == true
-                if (os.time() - state.pawn_at) % 5 == 0 and state.last_step_log ~= os.time() then
-                    state.last_step_log = os.time()
-                    local st = {}
-                    for i, n in ipairs({ "WorldReady", "PlayerReady", "SpawnersReady", "ShadersReady" }) do
-                        local v = valid(trg) and safe(function() return trg:IsStepReady(i - 1) end)
-                        st[#st + 1] = n .. "=" .. tostring(v)
-                    end
-                    log("level steps +%ds: %s", os.time() - state.pawn_at, table.concat(st, " "))
-                end
-                if ready and not state.ready_at then
-                    state.ready_at = os.time()
-                    log("LEVEL READY %ds after pawn", os.time() - state.pawn_at)
-                end
-            end
-            if valid(pawn) and ready and os.time() - (state.ready_at or state.pawn_at) >= DELAY then
-                state.phase = "run"; state.run_at = os.time()
-                local ok, err = pcall(setup)
-                if not ok then log("setup failed: %s", tostring(err)) end
-                pcall(holster_report, "after setup")
-                if cfg.holster_test == "1" then
-                    local ok2, err2 = pcall(holster_test)
-                    if not ok2 then log("holster test failed: %s", tostring(err2)) end
-                    pcall(holster_report, "after holster test")
-                end
-                next_shot = os.time()
-            end
-        elseif state.phase == "run" and cfg.late and not state.late_done and os.time() - state.run_at >= tonumber(cfg.late) then
-            state.late_done = true
-            local ok, err = pcall(third_person_shot, 99)
-            if not ok then log("late capture failed: %s", tostring(err)) end
-        elseif state.phase == "run" then
-            if shots_done < SHOTS and os.time() >= next_shot and valid(pawn) then
-                local ok, err = pcall(third_person_shot, shots_done)
-                if not ok then log("capture failed: %s", tostring(err)) end
-                shots_done = shots_done + 1
-                next_shot = os.time() + INTERVAL
-                if cfg.move == "1" then pcall(move) end
-            end
+        local ok, err = pcall(function()
+            if tick % 8 == 0 then watch_pawns() end
+            guard()
+            if rebuild_at and os.clock() >= rebuild_at then rebuild_at = nil; watch_pawns() end
+            if tick % 8 == 4 then poll_files() end
+            watch_tpose(now, local_rec())
+            if tick % 4 == 0 then panel_update() end
+            if tick % 20 == 0 then write_status() end
+        end)
+        if not ok then
+            M.errors = (M.errors or 0) + 1
+            if M.errors <= 5 then log("loop error: %s", tostring(err)) end
         end
     end)
-    if state.phase == "run" and shots_done >= SHOTS and SHOTS > 0 and not state.quitting
-        and os.time() >= next_shot - INTERVAL + 3 and cfg.quit_when_done ~= "0" then
-        state.quitting = true
-        log("all captures done, quitting")
-        ExecuteInGameThread(function() console("quit") end)
-        return true
-    end
-    if QUIT_AFTER > 0 and t >= QUIT_AFTER and not state.quitting then
-        state.quitting = true
-        log("quit_after reached")
-        ExecuteInGameThread(function() console("quit") end)
-        return true
-    end
     return false
 end)
+
+if HARNESS then
+    local chunk, err = loadfile(MODDIR .. "Scripts\\harness.lua")
+    if chunk then
+        local ok, e = pcall(chunk, M)
+        if not ok then log("harness failed to start: %s", tostring(e)) end
+    else
+        log("harness not loaded: %s", tostring(err))
+    end
+end

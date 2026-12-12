@@ -13,13 +13,21 @@ unzip -q $U -d $G/Binaries/Win64
 ( cd $G/Binaries/Win64/ue4ss/Mods && ls | grep -v -x -e shared | xargs rm -rf )
 printf 'ItR2Avatar : 1\n' > $G/Binaries/Win64/ue4ss/Mods/mods.txt
 cp -r $R/ue4ss/ItR2Avatar $G/Binaries/Win64/ue4ss/Mods/
+# The dev harness never ships, nor anything a test run left behind.
+( cd $G/Binaries/Win64/ue4ss/Mods/ItR2Avatar && rm -f Scripts/harness.lua status.md sessions.txt session-*.md )
 mkdir -p $G/Binaries/Win64/ue4ss/Mods/ItR2Avatar/avatars
 declare -A NAMES=([100]=ItR2Avatars-Shared [101]=ItR2Avatar-Rex [102]=ItR2Avatar-RexFTSPSlessmaterialslots [103]=ItR2Avatar-VoltexRex)
 for c in "${!NAMES[@]}"; do for e in pak ucas utoc; do cp $S/pakchunk$c-Windows.$e "$G/Content/Paks/~mods/pakchunk$c-${NAMES[$c]}-Windows_P.$e"; done; done
 for n in Rex RexFTSPSlessmaterialslots VoltexRex; do cp $M/avatars/$n.slots.txt $G/Binaries/Win64/ue4ss/Mods/ItR2Avatar/avatars/; done
 cp $R/package/INSTALL.md $OUT/
 # Windows line endings for the files people open in Notepad.
-for f in $OUT/INSTALL.md $G/Binaries/Win64/ue4ss/Mods/ItR2Avatar/avatars.txt $G/Binaries/Win64/ue4ss/Mods/mods.txt; do sed -i 's/\r*$/\r/' "$f"; done
+for f in $OUT/INSTALL.md $G/Binaries/Win64/ue4ss/Mods/ItR2Avatar/avatars.txt $G/Binaries/Win64/ue4ss/Mods/ItR2Avatar/settings.txt $G/Binaries/Win64/ue4ss/Mods/mods.txt; do sed -i 's/\r*$/\r/' "$f"; done
+# Proof that no dev-harness behaviour ships.
+L=$G/Binaries/Win64/ue4ss/Mods/ItR2Avatar/Scripts
+echo "packaged Lua: $(ls $L)"
+if [ -e $L/harness.lua ]; then echo "harness.lua is in the package"; exit 1; fi
+if grep -n -E 'SceneCapture|ExportRenderTarget|"quit"|Continue\(|console\(|spawn_standin|ExecuteConsoleCommand' $L/*.lua; then echo "dev-harness code in the packaged Lua"; exit 1; fi
+echo "the only mentions of the dev control file (the gate, inert without harness.lua and C:\\dev\\itr2-mod):"; grep -n -F 'HARNESS_FILE' $L/main.lua
 ( cd $M/package && rm -f ItR2Avatars.zip && zip -q -r ItR2Avatars.zip ItR2Avatars )
 find $OUT -type f | sed "s#$OUT/##" | sort
 du -sh $OUT $M/package/ItR2Avatars.zip
