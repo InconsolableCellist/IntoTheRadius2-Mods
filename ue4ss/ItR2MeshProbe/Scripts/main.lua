@@ -17,6 +17,7 @@
 --   delay=20               seconds after the pawn appears before building
 --   quit_after=150         seconds after load to quit
 --   shot=1                 HighResShot after building
+--   interchange=<file.glb>  also try a run-time Interchange import of it
 --   winding=both|flip|keep triangle order (both = two-sided by duplication)
 
 package.path = package.path .. ";" .. [[C:\dev\itr2-mod\game\IntoTheRadius2\Binaries\Win64\ue4ss\Mods\shared\?.lua]]
@@ -101,6 +102,18 @@ local function build()
     local actor = spawn_actor(pc, spot, yaw_quat(camRot.Yaw + 180))
     if not valid(actor) then log("spawn failed"); return false end
     log("spawned %s", actor:GetFullName())
+    probe_actor = actor
+    -- The menu room is dark: a point light in front of the avatar.
+    safe(function()
+        local lc = StaticFindObject("/Script/Engine.PointLight")
+        local lxf = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = camLoc.X + fx * (DIST - 100), Y = camLoc.Y + fy * (DIST - 100), Z = camLoc.Z }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+        local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+        local la = gs:BeginDeferredActorSpawnFromClass(pc, lc, lxf, 1, nil, 0)
+        gs:FinishSpawningActor(la, lxf, 0)
+        la.PointLightComponent:SetIntensity(50000)
+        la.PointLightComponent:SetAttenuationRadius(1000)
+        log("light %s", la:GetFullName())
+    end)
 
     local pmc_class = StaticFindObject("/Script/ProceduralMeshComponent.ProceduralMeshComponent")
     if not valid(pmc_class) then log("ProceduralMeshComponent class not found"); return false end
@@ -179,7 +192,8 @@ local function build()
             end
         end
         stats.verts, stats.tris = totalV, totalT
-        log("avatar built: %d sections, %d verts, %d tris; engine reports %d sections", section - 1, totalV, totalT, pmc:GetNumSections())
+        log("component visible=%s hiddenInGame=%s", tostring(safe(function() return pmc:IsVisible() end)), tostring(safe(function() return pmc.bHiddenInGame end)))
+    log("avatar built: %d sections, %d verts, %d tris; engine reports %d sections", section - 1, totalV, totalT, pmc:GetNumSections())
         if cfg.update_test == "1" and biggest then
             -- One full position update of the biggest section: the per-frame cost a
             -- Lua-side CPU skinning loop would pay at minimum.
@@ -188,6 +202,25 @@ local function build()
             local tm = os.clock()
             pmc:UpdateMeshSection_LinearColor(biggest.section, biggest.verts, biggest.norms, biggest.uvs, {}, {}, {}, {}, {}, false)
             log("update test: section %d, %d verts: Lua loop %.4fs, UpdateMeshSection %.4fs", biggest.section, biggest.nv, tm - tu, os.clock() - tm)
+        end
+    end
+    if cfg.pakmesh and cfg.pakmesh ~= "" then
+        -- A skeletal mesh cooked by the headless editor pipeline, mounted from ~mods.
+        local t1 = os.clock()
+        local skm = safe(function() return LoadAsset(cfg.pakmesh) end)
+        log("pak mesh %s -> %s (%.3fs)", cfg.pakmesh, valid(skm) and skm:GetFullName() or "nil", os.clock() - t1)
+        if valid(skm) then
+            local skc_class = StaticFindObject("/Script/Engine.SkeletalMeshComponent")
+            local off = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = 0, Y = 120, Z = 0 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+            local skc = actor:AddComponentByClass(skc_class, false, off, false)
+            if valid(skc) then
+                safe(function() skc:SetSkeletalMeshAsset(skm) end)
+                log("pak mesh component %s, asset now %s, bones %s", skc:GetFullName(),
+                    tostring(safe(function() return skc.SkeletalMeshAsset:GetFullName() end)),
+                    tostring(safe(function() return skc:GetNumBones() end)))
+                local b = safe(function() return skc:GetBoneName(1):ToString() end)
+                log("pak mesh bone 1 = %s", tostring(b))
+            end
         end
     end
     local origin, extent = {}, {}
@@ -200,8 +233,83 @@ local function build()
     return true
 end
 
+-- Runtime Interchange import: the shipping exe contains the Interchange
+-- framework, the glTF translator and cooked default pipelines
+-- (DirectoriesToAlwaysCook /Interchange/* in the game's DefaultGame.ini).
+-- Ask it to import a .glb at run time and report what objects appear.
+local function interchange_import(path, dest)
+    local cdo = StaticFindObject("/Script/InterchangeEngine.Default__InterchangeManager")
+    if not valid(cdo) then log("interchange: no InterchangeManager class"); return end
+    local mgr = cdo:GetInterchangeManagerScripted()
+    log("interchange: manager %s", valid(mgr) and mgr:GetFullName() or "nil")
+    if not valid(mgr) then return end
+    local sd = cdo:CreateSourceData(path)
+    log("interchange: source data %s", valid(sd) and sd:GetFullName() or "nil")
+    if not valid(sd) then return end
+    local can = safe(function() return mgr:CanTranslateSourceData(sd) end)
+    log("interchange: CanTranslateSourceData = %s", tostring(can))
+    local ok = safe(function() return mgr:ImportAsset(dest, sd, { bIsAutomated = true }) end)
+    log("interchange: ImportAsset returned %s", tostring(ok))
+    local ok2 = safe(function() return mgr:ImportScene(dest .. "Scene", sd, { bIsAutomated = true }) end)
+    log("interchange: ImportScene returned %s", tostring(ok2))
+end
+
+local function interchange_report(dest)
+    for _, cn in ipairs({ "SkeletalMesh", "StaticMesh", "Skeleton", "Texture2D", "MaterialInstanceConstant", "MaterialInstanceDynamic", "Material", "PhysicsAsset" }) do
+        local n = 0
+        for _, o in ipairs(FindAllOf(cn) or {}) do
+            local nm = safe(function() return o:GetFullName() end) or ""
+            if nm:find(dest, 1, true) then
+                n = n + 1
+                if n <= 12 then log("interchange result: %s", nm) end
+            end
+        end
+        log("interchange: %d %s objects under %s", n, cn, dest)
+    end
+    local busy = safe(function()
+        local cdo = StaticFindObject("/Script/InterchangeEngine.Default__InterchangeManager")
+        return cdo:GetInterchangeManagerScripted():IsInterchangeActive()
+    end)
+    log("interchange: still active = %s", tostring(busy))
+end
+
+-- In-engine capture for verification without the desktop or a headset: a
+-- SceneCapture2D at the player camera renders into a render target, which
+-- KismetRenderingLibrary writes out as an image file.
+local probe_actor = nil
+local function capture(filename, only)
+    local pc = FindFirstOf("PlayerController")
+    local cam = pc.PlayerCameraManager
+    local loc, rot = cam:GetCameraLocation(), cam:GetCameraRotation()
+    local krl = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
+    local rt = krl:CreateRenderTarget2D(pc, 1280, 720, 2, { R = 0, G = 0, B = 0, A = 1 }, false, false)
+    if not valid(rt) then log("capture: no render target"); return end
+    local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+    local cls = StaticFindObject("/Script/Engine.SceneCapture2D")
+    local h = math.rad(rot.Yaw) / 2
+    local xf = { Rotation = { X = 0, Y = 0, Z = math.sin(h), W = math.cos(h) }, Translation = loc, Scale3D = { X = 1, Y = 1, Z = 1 } }
+    local a = gs:BeginDeferredActorSpawnFromClass(pc, cls, xf, 1, nil, 0)
+    gs:FinishSpawningActor(a, xf, 0)
+    local cc = a.CaptureComponent2D
+    cc.bCaptureEveryFrame = false
+    cc.bCaptureOnMovement = false
+    cc.CaptureSource = 2 -- SCS_FinalColorLDR
+    cc.FOVAngle = 90
+    cc.TextureTarget = rt
+    if only and valid(probe_actor) then
+        -- Render only the probe actor, so menus and walls cannot hide it.
+        safe(function() cc:ShowOnlyActorComponents(probe_actor, false) end)
+        safe(function() cc.PrimitiveRenderMode = 2 end) -- PRM_UseShowOnlyList
+        log("capture: render mode now %s", tostring(safe(function() return cc.PrimitiveRenderMode end)))
+    end
+    cc:CaptureScene()
+    krl:ExportRenderTarget(pc, rt, [[C:\dev\itr2-mod\shots]], filename)
+    log("capture: wrote %s (camera %.0f %.0f %.0f yaw %.1f)", filename, loc.X, loc.Y, loc.Z, rot.Yaw)
+end
+
 local wall0 = os.time()
 local pawn_at, built, shot, quitting = nil, false, false, false
+local ic_started, ic_reported = false, false
 LoopAsync(1000, function()
     local t = os.time() - wall0
     if pawn_at == nil then
@@ -215,9 +323,26 @@ LoopAsync(1000, function()
             local ok, err = pcall(build)
             if not ok then log("build failed: %s", tostring(err)) end
         end)
+    elseif built and cfg.interchange and not ic_started then
+        ic_started = true
+        ExecuteInGameThread(function()
+            local ok, err = pcall(interchange_import, cfg.interchange, "/Game/ItR2Runtime/")
+            if not ok then log("interchange import failed: %s", tostring(err)) end
+        end)
+    elseif ic_started and not ic_reported and os.time() - pawn_at >= DELAY + 25 then
+        ic_reported = true
+        ExecuteInGameThread(function()
+            local ok, err = pcall(interchange_report, "/Game/ItR2Runtime/")
+            if not ok then log("interchange report failed: %s", tostring(err)) end
+        end)
     elseif built and not shot and cfg.shot == "1" and os.time() - pawn_at >= DELAY + 10 then
         shot = true
-        ExecuteInGameThread(function() console("HighResShot 1") end)
+        ExecuteInGameThread(function()
+            local ok, err = pcall(capture, (cfg.shotname or "probe") .. ".png", false)
+            if not ok then log("capture failed: %s", tostring(err)) end
+            ok, err = pcall(capture, (cfg.shotname or "probe") .. "-only.png", true)
+            if not ok then log("capture (only) failed: %s", tostring(err)) end
+        end)
     end
     if QUIT_AFTER > 0 and t >= QUIT_AFTER and not quitting then
         quitting = true

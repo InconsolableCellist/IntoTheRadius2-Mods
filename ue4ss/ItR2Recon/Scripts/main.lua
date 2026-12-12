@@ -71,6 +71,7 @@ local function chain(o)
     return table.concat(parts, " < ")
 end
 
+local valstr
 local CLS = {}
 local function cls(path)
     if CLS[path] == nil then CLS[path] = StaticFindObject(path) or false end
@@ -97,13 +98,12 @@ local function describe_component(w, comp)
         local vis = safe(function() return comp:IsVisible() end)
         if vis ~= nil then w:write("    visible: " .. tostring(vis) .. "\n") end
     end
-    if isa(comp, "/Script/Engine.SkinnedMeshComponent") then
-        local skm = safe(function() return comp:GetSkinnedAsset() end)
-        if skm ~= nil then w:write("    skinned asset: " .. name_of(skm) .. "\n") end
-    end
+    -- Property reads only: calling GetSkinnedAsset/GetAnimInstance on
+    -- CharacterMesh0 crashed inside UE4SS.dll+0x2c055a (runs 2 and 3).
     if isa(comp, "/Script/Engine.SkeletalMeshComponent") then
-        local anim = safe(function() return comp:GetAnimInstance() end)
-        if anim ~= nil then w:write("    anim instance: " .. name_of(anim) .. "  chain: " .. chain(anim) .. "\n") end
+        w:write("    skeletal mesh asset: " .. valstr(safe(function() return comp.SkeletalMeshAsset end)) .. "\n")
+        w:write("    anim class: " .. valstr(safe(function() return comp.AnimClass end)) .. "\n")
+        w:flush()
     end
     if isa(comp, "/Script/Engine.StaticMeshComponent") then
         local sm = safe(function() return comp.StaticMesh end)
@@ -173,7 +173,7 @@ local function recon()
 end
 
 -- Best-effort text for a property value read through UE4SS.
-local function valstr(v)
+valstr = function(v)
     local t = type(v)
     if t == "number" or t == "boolean" or t == "string" or t == "nil" then return tostring(v) end
     local s = safe(function() return v:GetFullName() end)
@@ -307,38 +307,19 @@ local function console(cmd)
     return false
 end
 
-local start = os.clock()
 local wall0 = os.time()
-local did_recon, did_dumps, did_shot, quitting = false, false, false, false
-local tries = 0
+local pawn_seen, did_dumps, did_recon, did_shot, quitting = false, false, false, false, false
 
+local function pawn_ready()
+    local pc = FindFirstOf("PlayerController")
+    return pc ~= nil and safe(function() return pc:IsValid() and pc.Pawn:IsValid() end) == true
+end
+
+-- Order: wait for a pawn, then the BP scan and the dumps (the valuable,
+-- low-risk part), then the per-component recon, which has crashed UE4SS
+-- before, then a screenshot and quit.
 LoopAsync(5000, function()
     local t = os.time() - wall0
-    if not did_recon then
-        tries = tries + 1
-        ExecuteInGameThread(function()
-            local ok, found = pcall(recon)
-            if not ok then log("recon failed: %s", tostring(found)) end
-            if (ok and found) or tries >= 6 then did_recon = true end
-        end)
-        return false
-    end
-    if cfg.dumps == "1" and not did_dumps then
-        did_dumps = true
-        ExecuteInGameThread(function()
-            local ok, e = pcall(bpscan); if not ok then log("bpscan failed: %s", tostring(e)) end
-            log("DumpAllObjects begin"); safe(DumpAllObjects); log("DumpAllObjects end")
-            log("GenerateSDK begin"); safe(GenerateSDK); log("GenerateSDK end")
-            log("GenerateLuaTypes begin"); safe(GenerateLuaTypes); log("GenerateLuaTypes end")
-            log("GenerateUHTCompatibleHeaders begin"); safe(GenerateUHTCompatibleHeaders); log("GenerateUHTCompatibleHeaders end")
-        end)
-        return false
-    end
-    if cfg.shot == "1" and not did_shot and t > (QUIT_AFTER > 0 and QUIT_AFTER - 20 or 60) then
-        did_shot = true
-        ExecuteInGameThread(function() console("HighResShot 1") end)
-        return false
-    end
     if QUIT_AFTER > 0 and t >= QUIT_AFTER and not quitting then
         quitting = true
         log("quit_after reached (%ds), quitting", t)
@@ -346,6 +327,36 @@ LoopAsync(5000, function()
             if not console("quit") then os.exit(0) end
         end)
         return true
+    end
+    if not pawn_seen then
+        ExecuteInGameThread(function() if pawn_ready() then pawn_seen = true; log("pawn ready at %ds", t) end end)
+        return false
+    end
+    if not did_dumps then
+        did_dumps = true
+        ExecuteInGameThread(function()
+            local ok, e = pcall(bpscan); if not ok then log("bpscan failed: %s", tostring(e)) end
+            if cfg.dumps == "1" then
+                log("DumpAllObjects begin"); safe(DumpAllObjects); log("DumpAllObjects end")
+                log("GenerateSDK begin"); safe(GenerateSDK); log("GenerateSDK end")
+                log("GenerateLuaTypes begin"); safe(GenerateLuaTypes); log("GenerateLuaTypes end")
+                log("GenerateUHTCompatibleHeaders begin"); safe(GenerateUHTCompatibleHeaders); log("GenerateUHTCompatibleHeaders end")
+            end
+        end)
+        return false
+    end
+    if not did_recon then
+        did_recon = true
+        ExecuteInGameThread(function()
+            local ok, e = pcall(recon)
+            if not ok then log("recon failed: %s", tostring(e)) end
+        end)
+        return false
+    end
+    if cfg.shot == "1" and not did_shot then
+        did_shot = true
+        ExecuteInGameThread(function() console("HighResShot 1") end)
+        return false
     end
     return false
 end)
