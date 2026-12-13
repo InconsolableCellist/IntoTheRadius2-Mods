@@ -127,7 +127,8 @@ def read(path, blendshapes=False):
         elif tag == "RNDR":
             for _ in range(c.count(16)):
                 rd = dict(name=c.s(), skinned=c.b(), enabled=c.b(), node=c.i32(), mesh=c.i32())
-                rd["bones"] = list(c.arr("i") or []); rd["root"] = c.i32(); rd["mats"] = list(c.arr("i") or []); c.arr("f"); c.fixed("f", 6)
+                rd["bones"] = list(c.arr("i") or []); rd["root"] = c.i32(); rd["mats"] = list(c.arr("i") or [])
+                rd["blend"] = list(c.arr("f") or []); c.fixed("f", 6)  # the renderer's saved blendshape weights (0..100)
                 f["renderers"].append(rd)
         elif tag == "END ":
             break
@@ -230,6 +231,59 @@ def main():
         if min(abs(x) for x in sc) < 1e-4:
             wg[i] = rig.trs(t, q, [x if abs(x) >= 1e-4 else 1e-4 for x in sc])
             print(f"node {i} {nodes[i]['name']}: zero scale {sc} clamped")
+    # Fit options that change the skeleton (from --fit): pawscale and forearm twist bones.
+    early = {}
+    if "--fit" in sys.argv:
+        for line in open(sys.argv[sys.argv.index("--fit") + 1], encoding="utf-8"):
+            p_ = line.split("#")[0].split()
+            if len(p_) == 2 and p_[0] in ("pawscale", "twistbones"):
+                early[p_[0]] = float(p_[1])
+    hum = f["humanoid"]
+
+    def subtree(h):
+        sub = {h}
+        for i in range(len(nodes)):
+            a = i
+            while a >= 0 and a not in sub:
+                a = nodes[a]["parent"]
+            if a in sub:
+                sub.add(i)
+        return sub
+    ps = early.get("pawscale", 1.0)
+    if ps != 1.0:
+        # Finger joints move towards the wrist with the skin (scaled in the skin bake below).
+        for side in ("Left", "Right"):
+            h = hum.get(side + "Hand")
+            if h is None or h < 0:
+                continue
+            wx, wy, wz = wg[h][0][3], wg[h][1][3], wg[h][2][3]
+            for i in subtree(h) - {h}:
+                m = [row[:] for row in wg[i]]
+                m[0][3] = wx + ps * (m[0][3] - wx); m[1][3] = wy + ps * (m[1][3] - wy); m[2][3] = wz + ps * (m[2][3] - wz)
+                wg[i] = m
+    # Forearm twist bones (twistbones 1): the game rolls the forearm skin with
+    # lowerarm_twist_02 (a third of the way to the wrist) and lowerarm_twist_01 (two
+    # thirds); its lowerarm_l never rolls and hand_l carries the whole pronation.
+    # Avatars from VRChat have no such bones, so all of the roll met at the wrist
+    # and the skin there collapsed into a thin twisted cylinder. Two bones at the
+    # game's places, oriented like the forearm, take the forearm skin by distance
+    # along the bone, and the retargeter drives them from the game's own.
+    twist = {}  # node -> (lowerarm node, fraction)
+    if early.get("twistbones", 0) >= 1:
+        for side, sfx in (("Left", "l"), ("Right", "r")):
+            la, h = hum.get(side + "LowerArm"), hum.get(side + "Hand")
+            if la is None or h is None or la < 0 or h < 0:
+                continue
+            for name, frac in ((f"lowerarm_twist_02_{sfx}", 0.34), (f"lowerarm_twist_01_{sfx}", 0.66)):
+                i = len(nodes)
+                nodes.append(dict(name=name, parent=la, pos=[0, 0, 0], rot=[0, 0, 0, 1], scale=[1, 1, 1], active=True))
+                for W_ in (wu, wg):
+                    m = [row[:] for row in W_[la]]
+                    for k in range(3):
+                        m[k][3] = W_[la][k][3] + frac * (W_[h][k][3] - W_[la][k][3])
+                    W_.append(m)
+                twist[i] = (la, h, frac)
+                print(f"twist bone {name} (node {i}) at {frac:.2f} of the {side.lower()} forearm")
     # The importer builds the skeleton from the joints' local transforms and
     # drops non-joint ancestors (the Armature's -90 degree X rotation turned
     # the whole skeleton on its back), so make the skeleton root's ancestors
@@ -302,6 +356,7 @@ def main():
     # vertex's weight on it (in the body's own axes). Bone names are the
     # avatar's (or the game's, for mapped humanoid bones).
     fit, fit_region = {}, {}
+    paw_scale = 1.0
     if "--fit" in sys.argv:
         for line in open(sys.argv[sys.argv.index("--fit") + 1], encoding="utf-8"):
             p_ = line.split("#")[0].split()
@@ -309,6 +364,8 @@ def main():
                 fit[p_[1]] = [float(x) for x in p_[2:5]]
             elif len(p_) == 4 and p_[0] in ("torso", "hips"):
                 fit_region[p_[0]] = [float(x) for x in p_[1:4]]
+            elif len(p_) == 2 and p_[0] == "pawscale":
+                paw_scale = float(p_[1])
     fit_joint = {}
     # Region lines, which need no bone names (avatars carry chest skin on
     # corrective, outfit and fluff bones of their own):
@@ -326,6 +383,28 @@ def main():
             if a >= 0 and region.get(hum_of[a]) in fit_region:
                 fit_joint[i] = ((wu[a][0][3], wu[a][1][3], wu[a][2][3]), tuple(fit_region[region[hum_of[a]]]))
         print(f"fit: regions {fit_region} cover {len(fit_joint)} bones")
+    # Paw scale (pawscale <factor>): the hands and fingers, skin and joints, scaled
+    # about the wrist. Avatar paws are about 1.3x a gloved human hand (26 cm wrist
+    # to claw tip against about 19 cm), so held guns looked toy-sized.
+    paw_nodes = {}
+    if paw_scale != 1.0:
+        hum = f["humanoid"]
+        for side in ("Left", "Right"):
+            h = hum.get(side + "Hand")
+            if h is None or h < 0:
+                continue
+            sub = {h}
+            for i, n in enumerate(nodes):
+                a = i
+                while a >= 0 and a not in sub:
+                    a = nodes[a]["parent"]
+                if a in sub:
+                    sub.add(i)
+            wrist = (wu[h][0][3], wu[h][1][3], wu[h][2][3])
+            for i in sub:
+                fit_joint[i] = (wrist, (paw_scale, paw_scale, paw_scale))
+            paw_nodes[h] = sub
+            print(f"fit: pawscale {paw_scale} on {side.lower()} hand, {len(sub)} bones")
     if fit:
         hum = f["humanoid"]
         # Body axes in Unity world: up is +Y; forward from the feet to the toes.
@@ -342,11 +421,104 @@ def main():
         if missing:
             print(f"fit: no such bones: {sorted(missing)}")
 
+    # Forearm skin onto the twist bones: a vertex's lowerarm weight is shared out
+    # between lowerarm (fraction 0), twist_02 (0.34) and twist_01 (0.66) by where
+    # the vertex lies along the forearm (linear between neighbours; past 0.66 all
+    # twist_01). Hand weights are left alone. At most 4 influences: when no slot
+    # is free the smallest weight gives way.
+    by_arm = {}
+    for i, (la, h, frac) in twist.items():
+        by_arm.setdefault(la, {"h": h, "bones": []})["bones"].append((frac, i))
+    for la, a in by_arm.items():
+        a["bones"].sort()
+        a["anchors"] = [(0.0, la)] + a["bones"]
+        p0 = [-wg[la][0][3], wg[la][1][3], wg[la][2][3]]  # wg is glTF space; P is compared before its X flip
+        p1 = [-wg[a["h"]][0][3], wg[a["h"]][1][3], wg[a["h"]][2][3]]
+        d = [p1[k] - p0[k] for k in range(3)]
+        a["p0"], a["d"], a["dd"] = p0, d, sum(x * x for x in d) or 1.0
+
+    def split_twist(v, J, W, P, joints_list):
+        def node_of(slot):
+            return J[v * 4 + slot] if joints_list is None else joints_list[J[v * 4 + slot]]
+
+        def index_for(node):
+            if joints_list is None:
+                return node
+            if node not in joints_list:
+                joints_list.append(node)
+            return joints_list.index(node)
+        for slot in range(4):
+            w = W[v * 4 + slot]
+            if w <= 0:
+                continue
+            la = node_of(slot)
+            if la not in by_arm:
+                continue
+            a = by_arm[la]
+            x = [-P[v * 3], P[v * 3 + 1], P[v * 3 + 2]]  # P is already X-flipped here
+            t = sum((x[k] - a["p0"][k]) * a["d"][k] for k in range(3)) / a["dd"]
+            anc = a["anchors"]
+            if t <= anc[0][0]:
+                continue
+            share = {}
+            if t >= anc[-1][0]:
+                share[anc[-1][1]] = 1.0
+            else:
+                for (f0, n0), (f1, n1) in zip(anc, anc[1:]):
+                    if f0 <= t <= f1:
+                        u = (t - f0) / (f1 - f0)
+                        share[n0] = 1.0 - u; share[n1] = u
+                        break
+            # the lowerarm slot keeps its own share, the rest goes to twist bones
+            W[v * 4 + slot] = w * share.pop(la, 0.0)
+            for node, sh in share.items():
+                add = w * sh
+                if add <= 0:
+                    continue
+                free = [k for k in range(4) if W[v * 4 + k] <= 0]
+                k = free[0] if free else min(range(4), key=lambda k: W[v * 4 + k])
+                J[v * 4 + k] = index_for(node); W[v * 4 + k] = add
+            tot = sum(W[v * 4:v * 4 + 4]) or 1.0
+            for k in range(4):
+                W[v * 4 + k] /= tot
+            break
+
     for ri, r in enumerate(f["renderers"]):
         m = f["meshes"][r["mesh"]]
         vc = m["vc"]
         P = array("f", m["pos"])
         N = array("f", m["nrm"]) if m["nrm"] else None
+        # The avatar as its author saved it: every blendshape the renderer has at a
+        # non-zero weight is baked into the mesh (an outfit's hidden ears, a slimmer
+        # waist). Unity interpolates between a shape's frames by weight.
+        for si, w in enumerate(r.get("blend", [])):
+            if w == 0 or si >= len(m["shapes"]):
+                continue
+            name, frames = m["shapes"][si]
+            if not frames:
+                continue
+            frames = sorted(frames, key=lambda fr: fr[0])
+            lo, hi, a_ = None, frames[0], w / frames[0][0] if frames[0][0] else 0.0
+            for k in range(len(frames) - 1):
+                if frames[k][0] <= w <= frames[k + 1][0]:
+                    lo, hi = frames[k], frames[k + 1]
+                    a_ = (w - lo[0]) / ((hi[0] - lo[0]) or 1.0)
+                    break
+            else:
+                if w > frames[-1][0]:
+                    hi, a_ = frames[-1], w / frames[-1][0]
+            for fr, k_ in ((hi, a_), (lo, 1.0 - a_)):
+                if fr is None or k_ == 0:
+                    continue
+                _, ind, dp, dn, _dt = fr
+                cnt = len(dp) // 3 if dp is not None else 0
+                for j in range(cnt):
+                    v = ind[j] if ind is not None and len(ind) else j
+                    if 0 <= v < vc:
+                        P[v * 3] += k_ * dp[j * 3]; P[v * 3 + 1] += k_ * dp[j * 3 + 1]; P[v * 3 + 2] += k_ * dp[j * 3 + 2]
+                        if N and dn is not None and len(dn) >= (j + 1) * 3:
+                            N[v * 3] += k_ * dn[j * 3]; N[v * 3 + 1] += k_ * dn[j * 3 + 1]; N[v * 3 + 2] += k_ * dn[j * 3 + 2]
+            print(f"renderer {ri} {r['name']}: blendshape {name} baked at {w:g}")
         skinned = r["skinned"] and m["bi"] is not None and m["bind"] is not None
         if skinned:
             # Bake to the node pose: v_world = sum_k w_k * (W[joint_k] * bind_k) * v
@@ -403,15 +575,6 @@ def main():
             attrs["TEXCOORD_0"] = acc(U.tobytes(), 5126, vc, "VEC2", 34962)
         skin = None
         if skinned:
-            ibm = array("f")
-            for b in range(nb):
-                im = rig.inv(wg[joints[b]])
-                ibm.extend([im[i][j] for j in range(4) for i in range(4)])  # column-major
-            if merged_skin is None:
-                gl["skins"].append({"name": r["name"] + "_skin", "joints": joints, "inverseBindMatrices": acc(ibm.tobytes(), 5126, nb, "MAT4")})
-                skin = len(gl["skins"]) - 1
-            else:
-                skin = merged_skin
             J = array("H", [0] * (vc * 4)); W = array("f", [0.0] * (vc * 4))
             for v in range(vc):
                 tot = 0.0
@@ -424,6 +587,18 @@ def main():
                         W[v * 4 + k] /= tot
                 else:
                     W[v * 4] = 1.0
+                if twist:
+                    split_twist(v, J, W, P, joints if merged_skin is None else None)
+            # Inverse binds after the weights: the twist split may have added joints.
+            if merged_skin is None:
+                ibm = array("f")
+                for b in range(len(joints)):
+                    im = rig.inv(wg[joints[b]])
+                    ibm.extend([im[i][j] for j in range(4) for i in range(4)])  # column-major
+                gl["skins"].append({"name": r["name"] + "_skin", "joints": joints, "inverseBindMatrices": acc(ibm.tobytes(), 5126, len(joints), "MAT4")})
+                skin = len(gl["skins"]) - 1
+            else:
+                skin = merged_skin
             attrs["JOINTS_0"] = acc(J.tobytes(), 5123, vc, "VEC4", 34962)
             attrs["WEIGHTS_0"] = acc(W.tobytes(), 5126, vc, "VEC4", 34962)
         prims = []

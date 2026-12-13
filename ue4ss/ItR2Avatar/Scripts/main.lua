@@ -19,7 +19,8 @@
 -- and no per-tick logging. The dev test harness (harness.lua) is loaded only in the
 -- dev game copy, never from a real install.
 
-local VERSION = "0.6.0"
+local VERSION = "0.2.0"
+local LOADED_AT = os.clock()
 local NAME = "ItR2 Avatars"
 local TAG = "[ItR2Avatar] "
 
@@ -112,6 +113,14 @@ hide_head = on
 # Hold a T-pose (arms straight out at shoulder height) for 1.5 seconds to rebuild your avatar.
 tpose_rebind = on
 
+# Size of the whole avatar (1.0 = as made). Advanced: the hands follow your controllers,
+# so below about 0.95 the paws no longer sit exactly in your hands. The paws themselves
+# are already made smaller (0.8) when the avatars are converted.
+scale = 1.0
+
+# The avatar's surface: game (the game's skin shader) or own (plain colour, no skin detail).
+material = game
+
 # Share your avatar choice with the other players who have this mod, and show theirs (on or off).
 # Needs the mod on the host's PC too: the host passes the choices on.
 net = on
@@ -120,7 +129,7 @@ net = on
 log_verbose = off
 ]]
 local S_DEFAULTS = { avatar = "auto", enabled = "on", overlay = "on", first_person_body = "full",
-    hide_head = "on", tpose_rebind = "on", net = "on", log_verbose = "off" }
+    hide_head = "on", tpose_rebind = "on", net = "on", log_verbose = "off", scale = "1.0", material = "game" }
 
 local function read_file(path)
     local f = io.open(path, "r")
@@ -349,6 +358,7 @@ local function read_slots(path)
 end
 
 local function dress(skc, preset)
+    if S.material == "own" then return end -- the avatar's own cooked materials (no game skin shader)
     local gm = get_asset(cfg.gamemat or "/Game/ITR2/Art/Characters/Player/Body/Body_01/Material/BaseMaterial.BaseMaterial")
     if not valid(gm) then log("dress: the game material was not found"); return end
     local slots = read_slots(preset.slots)
@@ -410,11 +420,26 @@ end
 
 -- Show the avatar (and hide the game body) or the reverse. The owner-only copy
 -- follows the avatar, unless first_person_body = off.
+-- The wrist watch (the game's bracelet) is a skinned mesh that follows the game
+-- body's bones. With an avatar it follows the avatar's instead, by bone name
+-- (the avatar's arm bones carry the game's names), so it sits on the paw's wrist.
+local function watch_follow(rec, on)
+    local br = safe(function() return rec.pawn.BPC_PlayerBracelet.BraceletMesh end)
+    if not valid(br) then return end
+    local body = comp_named(rec.pawn, "CharacterMesh0")
+    local leader = (on and valid(rec.comp)) and rec.comp or body
+    if valid(leader) then
+        safe(function() br:SetLeaderPoseComponent(leader, true, false) end)
+        rec.watch = on and br or nil
+    end
+end
+
 local function show(rec, on)
     rec.shown = on
     if valid(rec.comp) then rec.comp:SetVisibility(on, true) end
     if valid(rec.fp) then rec.fp:SetVisibility(on and S.first_person_body ~= "off", true) end
     set_body_drawn(rec, not on)
+    if S.watch_follow ~= "off" then watch_follow(rec, on) end
 end
 
 local function take_off(key, why)
@@ -449,12 +474,20 @@ local function apply(p, is_local, player_name)
         cls = StaticFindObject(preset.abp)
     end
     local ident = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = 0, Y = 0, Z = 0 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
-    local function make()
+    local scale = tonumber(S.scale) or 1.0
+    if scale < 0.8 or scale > 1.2 then scale = 1.0 end
+    local function make(leader)
         local c = p:AddComponentByClass(StaticFindObject("/Script/Engine.SkeletalMeshComponent"), true, ident, false)
         c:SetVisibility(false, true) -- shown once it follows the body (no bind pose flash)
         c:K2_AttachToComponent(b, FName("None"), 2, 2, 2, false) -- SnapToTarget
         c:SetSkeletalMeshAsset(av)
+        if scale ~= 1.0 then c:SetRelativeScale3D({ X = scale, Y = scale, Z = scale }) end
         dress(c, preset)
+        if leader then
+            -- The first-person copy follows the avatar: one retarget per player, not two.
+            c:SetLeaderPoseComponent(leader, true, false)
+            return c
+        end
         c.VisibilityBasedAnimTickOption = 0 -- AlwaysTickPoseAndRefreshBones
         if valid(cls) then
             -- Retarget Pose From Mesh, source = attach parent: the avatar keeps its own bone lengths.
@@ -466,7 +499,7 @@ local function apply(p, is_local, player_name)
     end
     local rec = setmetatable({ body = b, comp = make(), preset = choice, shown = false, born = os.clock(), checks = 0 }, { __index = base })
     if is_local then
-        rec.fp = make()
+        rec.fp = make(S.fp_leader ~= "off" and rec.comp or nil)
         rec.comp:SetOwnerNoSee(true)
         rec.fp:SetOnlyOwnerSee(true)
         rec.fp:SetCastShadow(false)
@@ -886,6 +919,11 @@ M.net_tick = net_tick
 
 local function panel_lines()
     local lines = { NAME .. " " .. VERSION }
+    if os.clock() - LOADED_AT < 120 then
+        -- Changelog note, for the first two minutes.
+        lines[1] = lines[1] .. ": forearm twist, feet, smaller paws, watch, belly, ears"
+        lines[#lines + 1] = "(earlier test builds were labelled 0.5.0/0.6.0; renumbered)"
+    end
     local rec = local_rec()
     local you
     if S.enabled ~= "on" then you = "avatar off"
@@ -994,7 +1032,7 @@ local function write_status()
     out[#out + 1] = ""
     out[#out + 1] = "## Settings"
     out[#out + 1] = ""
-    for _, k in ipairs({ "avatar", "enabled", "overlay", "first_person_body", "hide_head", "tpose_rebind", "net", "log_verbose" }) do
+    for _, k in ipairs({ "avatar", "enabled", "overlay", "first_person_body", "hide_head", "tpose_rebind", "scale", "material", "net", "log_verbose" }) do
         out[#out + 1] = string.format("- %s = %s", k, tostring(S[k]))
     end
     out[#out + 1] = "- avatars in avatars.txt: " .. (#PRESET_NAMES > 0 and table.concat(PRESET_NAMES, ", ") or "none")
@@ -1021,7 +1059,9 @@ local function poll_files()
         for k, v in pairs(S) do if old[k] ~= v then changed[#changed + 1] = k .. " = " .. v end end
         if #changed > 0 then
             event("settings.txt: %s", table.concat(changed, ", "))
-            if old.avatar ~= S.avatar or old.enabled ~= S.enabled or old.hide_head ~= S.hide_head then
+            if old.scale ~= S.scale or old.material ~= S.material then
+                for key in pairs(APPLIED) do take_off(key, "scale or material changed") end
+            elseif old.avatar ~= S.avatar or old.enabled ~= S.enabled or old.hide_head ~= S.hide_head then
                 rebuild_local(0, "settings changed")
             elseif old.first_person_body ~= S.first_person_body then
                 local rec = local_rec()
@@ -1048,6 +1088,7 @@ local MM = {
     panel = panel, panel_lines = panel_lines, write_status = write_status, presets = function() return PRESET_NAMES end,
 }
 for k, v in pairs(MM) do M[k] = v end
+M.rebuild_local = rebuild_local
 M.style_panel = style_panel
 
 local tick = 0

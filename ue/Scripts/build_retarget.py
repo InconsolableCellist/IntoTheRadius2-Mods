@@ -77,6 +77,30 @@ def make_rig(name, path, mesh):
             if r and str(r) != "None":
                 log(f"{name}: added Spine chain {start}->{end}")
                 break
+    # Forearm twist bones (the game's own, and the avatar's made by navatar_to_gltf
+    # twistbones): one chain each, mapped by name, so the avatar's forearm skin rolls
+    # with the game's instead of all the pronation meeting at the wrist.
+    for side in ("l", "r"):
+        for k in ("01", "02"):
+            bone = f"lowerarm_twist_{k}_{side}"
+            cn = f"{'Left' if side == 'l' else 'Right'}ForearmTwist{k}"
+            try:
+                r = c.add_retarget_chain(cn, bone, bone, "")
+                log(f"{name}: twist chain {cn} ({bone}) -> {r}")
+            except Exception as e:  # noqa: BLE001
+                log(f"{name}: no twist chain {cn}: {e}")
+    if True:
+        # The game's leg chains end at the toes (ball_l/r) with the foot goals
+        # there; most avatars have no toe bones and end theirs at the ankle. End
+        # every leg chain at the ankle (the game's and an avatar's with toes too),
+        # so the avatar's ankle goes where the game's is.
+        for side, chain, goal in (("l", "LeftLeg", "LeftFootIK"), ("r", "RightLeg", "RightFootIK")):
+            try:
+                c.set_retarget_chain_end_bone(chain, f"foot_{side}")
+                c.set_goal_bone(goal, f"foot_{side}")
+                log(f"{name}: {chain} ends at foot_{side}, goal {goal} on foot_{side}")
+            except Exception as e:  # noqa: BLE001
+                log(f"{name}: {chain} end at foot_{side} failed: {e}")
     chains = c.get_retarget_chains()
     log(f"{name}: root {c.get_retarget_root()}, {len(chains)} chains: " + ", ".join(chain_desc(c, ch) for ch in chains))
     unreal.EditorAssetLibrary.save_loaded_asset(rig, False)
@@ -157,6 +181,21 @@ def apply_lean(rc, mesh, name):
         log(f"lean {bone} back {deg} degrees (tip moves back {best[0]:.1f} cm)")
 
 
+# The retargeted foot goal lands lower than the game's ankle by this much with a
+# zero static offset (measured in game 2026-12-12 on Rex: offsets -2.6, 0 and +5 cm
+# put the ankle 6.5, 3.9 and -1.2 cm below the game's, so the offset is world Z
+# with slope 1 and this drop is constant).
+IK_GOAL_DROP = 3.9
+
+
+def ankle_height(mesh, bone):
+    """Height of a bone in the mesh's reference pose. Both reference poses stand on
+    Z = 0 (the game body's export and every converted avatar), so this is the
+    ankle's height above the sole."""
+    pose = unreal.AnimPoseExtensions.get_reference_pose(mesh.skeleton)
+    return unreal.AnimPoseExtensions.get_bone_pose(pose, bone, unreal.AnimPoseSpaces.WORLD).translation.z
+
+
 def main():
     args = sys.argv[1:]
     name = args[0] if args else "Rex"
@@ -202,17 +241,21 @@ def main():
         goal = ch.get_editor_property("ik_goal_name")
         dctl = unreal.IKRigController.get_controller(dst)
         end = str(dctl.get_retarget_chain_end_bone(cn))
-        if goal and str(goal) != "None" and "Leg" in str(cn) and not end.startswith("ball"):
-            # The game's leg chains end at the toes (ball_l/r) and their IK goal
-            # sits there. An avatar without toe bones ends its chain at the foot,
-            # and IK would put its ankle where the game's toes are: the feet,
-            # and the pelvis with them, ended up 10 cm ahead of the body. FK
-            # legs land the feet where the game's are.
+        if goal and str(goal) != "None" and "Leg" in str(cn):
+            # Feet on the floor. Both leg chains end at the ankle now; the goal
+            # is the game's ankle, lowered by how much lower the avatar's ankle
+            # sits above its sole (Rex 5.7 cm against the game's 8.3). With FK
+            # legs the soles had ended 2 to 8 cm below the floor.
             ik = s.get_editor_property("ik")
-            ik.set_editor_property("enable_ik", False)
+            ik.set_editor_property("enable_ik", True)
+            dz = ankle_height(mesh, end) - ankle_height(proxy, "foot_l" if end.endswith("_l") else "foot_r") + IK_GOAL_DROP
+            try:
+                ik.set_editor_property("static_offset", unreal.Vector(0.0, 0.0, dz))
+            except Exception as e:  # noqa: BLE001
+                log(f"chain {cn}: static offset failed: {e}")
             s.set_editor_property("ik", ik)
             rc.set_retarget_chain_settings(cn, s)
-            log(f"chain {cn} <- {srcn}: ends at {end}, not the toes; IK off")
+            log(f"chain {cn} <- {srcn}: IK to the game's ankle, offset {dz:.1f} cm (avatar ankle {ankle_height(mesh, end):.1f}, game {ankle_height(proxy, 'foot_l'):.1f})")
             continue
         if goal and str(goal) != "None":
             ik = s.get_editor_property("ik")

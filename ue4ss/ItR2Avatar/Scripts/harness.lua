@@ -1007,3 +1007,155 @@ if cfg.netscript == "1" then
         return false
     end)
 end
+
+-- 0.7.0 probes (probe7=1): where the game puts forearm pronation (controller rolled
+-- in steps, twist about each bone's X axis logged for game body and avatar, arm
+-- captured), the bracelet and gloves attachment, foot heights, a retargeter root
+-- offset set at run time, and the game material against the avatar's own.
+if cfg.probe7 == "1" then
+    local done = {}
+    local function at(t, key, fn)
+        if done[key] or not state.run_at or os.time() - state.run_at < t then return end
+        done[key] = true
+        local ok, err = pcall(fn)
+        log("probe7 +%ds %s%s", t, key, ok and "" or (": FAILED " .. tostring(err)))
+    end
+    local function twist(q) -- swing-twist about local X, degrees
+        local a = math.deg(2 * math.atan(q.X, q.W))
+        if a > 180 then a = a - 360 elseif a < -180 then a = a + 360 end
+        return a
+    end
+    local function bone_twists(m, names)
+        local out = {}
+        for _, b in ipairs(names) do
+            local tr = safe(function() return m:GetSocketTransform(FName(b), 3) end) -- parent bone space
+            out[#out + 1] = tr and string.format("%s %.1f", b, twist(tr.Rotation)) or (b .. " ?")
+        end
+        return table.concat(out, ", ")
+    end
+    local function wpos(m, b)
+        local v = safe(function() return m:GetSocketLocation(FName(b)) end)
+        return v and string.format("(%.1f %.1f %.1f)", v.X, v.Y, v.Z) or "?"
+    end
+    local GAME = { "upperarm_l", "upperarm_twist_01_l", "lowerarm_l", "lowerarm_twist_01_l", "lowerarm_twist_02_l", "hand_l" }
+    local AV = { "upperarm_l", "lowerarm_l", "lowerarm_twist_02_l", "lowerarm_twist_01_l", "hand_l" }
+    local function rec() return M.local_rec() end
+    local function arm_shot(tag)
+        local body = comp_named(pawn, "CharacterMesh0")
+        local h = body:GetSocketLocation(FName("lowerarm_l"))
+        local f = pawn:GetActorForwardVector()
+        local yaw = math.deg(math.atan(f.Y, f.X))
+        -- from the front-left, 70 cm away, looking back at the forearm
+        local s = { X = -f.Y, Y = f.X }
+        local loc = { X = h.X + f.X * 55 - s.X * 35, Y = h.Y + f.Y * 55 - s.Y * 35, Z = h.Z + 10 }
+        local look = math.deg(math.atan(h.Y - loc.Y, h.X - loc.X))
+        capture(string.format("%s-arm-%s.png", cfg.shotname or "p7", tag), loc, look, -8, pawn)
+    end
+    local function log_arm(tag)
+        local r = rec()
+        local body = comp_named(pawn, "CharacterMesh0")
+        log("probe7 arm %s: game [%s] | avatar [%s] | hand game %s avatar %s", tag, bone_twists(body, GAME),
+            r and not r.none and bone_twists(r.comp, AV) or "none", wpos(body, "hand_l"), r and not r.none and wpos(r.comp, "hand_l") or "?")
+    end
+    local mc
+    local function roll(deg)
+        mc = mc or comp_named(pawn, "Left Grip Motion Controller")
+        local cam = comp_named(pawn, "VR Replicated Camera")
+        local cl = cam.RelativeLocation
+        -- arm held out in front, a little left, at chest height; rolled about its forward axis
+        mc:K2_SetRelativeLocationAndRotation({ X = cl.X + 45, Y = cl.Y - 20, Z = cl.Z - 35 }, { Pitch = 0, Yaw = 0, Roll = deg }, false, {}, true)
+        local got = mc.RelativeRotation
+        log("probe7 controller roll %d set; reads back pitch %.1f yaw %.1f roll %.1f", deg, got.Pitch, got.Yaw, got.Roll)
+    end
+    local steps = { 0, 45, 90, 135, 180, -45, -90 }
+    local plan = {}
+    for i, d in ipairs(steps) do
+        plan[#plan + 1] = { 2 + i * 3, "roll " .. d, function() roll(d) end }
+        plan[#plan + 1] = { 4 + i * 3, "measure " .. d, function() log_arm(tostring(d)); arm_shot(string.format("%+04d", d)) end }
+    end
+    local t0 = 4 + #steps * 3 + 2
+    plan[#plan + 1] = { t0, "bracelet and gloves", function()
+        local bc = pawn.BPC_PlayerBracelet
+        local br = valid(bc) and bc.BraceletMesh
+        if valid(br) then
+            local par = br:GetAttachParent()
+            log("probe7 bracelet: mesh %s, parent %s, socket %s, leader %s, rel loc (%.1f %.1f %.1f) scale (%.2f %.2f %.2f), visible %s, bones %d",
+                tostring(safe(function() return br:GetSkeletalMeshAsset():GetFullName() end)),
+                valid(par) and par:GetFName():ToString() or "none", br:GetAttachSocketName():ToString(),
+                tostring(safe(function() local l = br.LeaderPoseComponent; return l and l:GetFName():ToString() end)),
+                br.RelativeLocation.X, br.RelativeLocation.Y, br.RelativeLocation.Z, br.RelativeScale3D.X, br.RelativeScale3D.Y, br.RelativeScale3D.Z,
+                tostring(br:IsVisible()), tonumber(safe(function() return br:GetNumBones() end)) or -1)
+            log("probe7 bracelet world %s, near body lowerarm_l %s hand_l %s", wpos(br, "None"), wpos(comp_named(pawn, "CharacterMesh0"), "lowerarm_l"), wpos(comp_named(pawn, "CharacterMesh0"), "hand_l"))
+            local r = rec()
+            log("probe7 bracelet bones: lowerarm_l %s hand_l %s | avatar lowerarm_l %s hand_l %s | body hand_l %s",
+                wpos(br, "lowerarm_l"), wpos(br, "hand_l"), r and wpos(r.comp, "lowerarm_l") or "?", r and wpos(r.comp, "hand_l") or "?",
+                wpos(comp_named(pawn, "CharacterMesh0"), "hand_l"))
+        else
+            log("probe7 bracelet: not found")
+        end
+        local gl = comp_named(pawn, "Gloves")
+        if valid(gl) then
+            local par = gl:GetAttachParent()
+            log("probe7 gloves: parent %s, leader %s, anim %s", valid(par) and par:GetFName():ToString() or "none",
+                tostring(safe(function() local l = gl.LeaderPoseComponent; return l and l:GetFName():ToString() end)),
+                tostring(safe(function() return gl:GetAnimInstance():GetFullName() end)))
+        end
+    end }
+    plan[#plan + 1] = { t0 + 1, "feet", function()
+        local body, r = comp_named(pawn, "CharacterMesh0"), rec()
+        log("probe7 feet: actor Z %.1f; body foot_l %s ball_l %s foot_r %s; avatar foot_l %s foot_r %s; pelvis body %s avatar %s",
+            pawn:K2_GetActorLocation().Z, wpos(body, "foot_l"), wpos(body, "ball_l"), wpos(body, "foot_r"),
+            r and wpos(r.comp, "foot_l") or "?", r and wpos(r.comp, "foot_r") or "?", wpos(body, "pelvis"), r and wpos(r.comp, "pelvis") or "?")
+    end }
+    plan[#plan + 1] = { t0 + 8, "material: game", function()
+        local f = pawn:GetActorForwardVector()
+        local p = pawn:K2_GetActorLocation()
+        local yaw = math.deg(math.atan(f.Y, f.X)) + 180
+        capture(string.format("%s-mat-game.png", cfg.shotname or "p7"), { X = p.X + f.X * 90, Y = p.Y + f.Y * 90, Z = p.Z + 120 }, yaw, -10, pawn)
+    end }
+    plan[#plan + 1] = { t0 + 9, "material: switch to own", function()
+        M.S().material = "own"
+        for key in pairs(APPLIED) do M.take_off(key, "probe7 material") end
+    end }
+    plan[#plan + 1] = { t0 + 14, "material: own", function()
+        local f = pawn:GetActorForwardVector()
+        local p = pawn:K2_GetActorLocation()
+        local yaw = math.deg(math.atan(f.Y, f.X)) + 180
+        capture(string.format("%s-mat-own.png", cfg.shotname or "p7"), { X = p.X + f.X * 90, Y = p.Y + f.Y * 90, Z = p.Z + 120 }, yaw, -10, pawn)
+    end }
+    -- Leg IK static offset sweep (in memory, game copy only): is it world Z, and how far do the soles move?
+    local function legs(z)
+        local r = rec()
+        local name = r.preset == "Rex_Quest_12_No_Feathers_Modified_FurCheeks" and "Rex" or r.preset
+        local rtg = StaticFindObject(string.format("/Game/Mods/ItR2Avatars/%s/RTG_%s.RTG_%s", name, name, name))
+        local n = 0
+        rtg.ChainSettings:ForEach(function(_, cs)
+            local cs_ = cs:get()
+            local tc = cs_.TargetChain:ToString()
+            if tc == "LeftLeg" or tc == "RightLeg" then
+                local o = cs_.Settings.IK.StaticOffset
+                log("probe7 leg %s static offset was (%.1f %.1f %.1f), now z %s", tc, o.X, o.Y, o.Z, tostring(z))
+                cs_.Settings.IK.StaticOffset = { X = 0, Y = 0, Z = z }
+                n = n + 1
+            end
+        end)
+        log("probe7 legs: %d chains set; material slot 0 %s", n, tostring(safe(function() return r.comp:GetMaterial(0):GetFullName() end)))
+        M.rebuild_local(0.5, "probe7 legs")
+    end
+    local function feet(tag)
+        local r = rec(); local body = comp_named(pawn, "CharacterMesh0")
+        log("probe7 feet %s: actor Z %.1f body foot_l %s avatar foot_l %s foot_r %s pelvis %s", tag, pawn:K2_GetActorLocation().Z,
+            wpos(body, "foot_l"), r and wpos(r.comp, "foot_l") or "?", r and wpos(r.comp, "foot_r") or "?", r and wpos(r.comp, "pelvis") or "?")
+    end
+    plan[#plan + 1] = { t0 + 16, "legs 0", function() feet("built"); legs(0) end }
+    plan[#plan + 1] = { t0 + 21, "legs +5", function() feet("offset 0"); legs(5) end }
+    plan[#plan + 1] = { t0 + 26, "legs result", function() feet("offset 5") end }
+    plan[#plan + 1] = { t0 + 28, "quit", function() console("quit") end }
+    LoopAsync(500, function()
+        ExecuteInGameThread(function()
+            if state.phase ~= "run" then return end
+            for _, st in ipairs(plan) do at(st[1], st[2], st[3]) end
+        end)
+        return false
+    end)
+end

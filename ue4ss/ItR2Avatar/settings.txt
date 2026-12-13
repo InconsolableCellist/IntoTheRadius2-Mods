@@ -25,6 +25,14 @@ hide_head = on
 # Hold a T-pose (arms straight out at shoulder height) for 1.5 seconds to rebuild your avatar.
 tpose_rebind = on
 
+# Size of the whole avatar (1.0 = as made). Advanced: the hands follow your controllers,
+# so below about 0.95 the paws no longer sit exactly in your hands. The paws themselves
+# are already made smaller (0.8) when the avatars are converted.
+scale = 1.0
+
+# The avatar's surface: game (the game's skin shader) or own (plain colour, no skin detail).
+material = game
+
 # Share your avatar choice with the other players who have this mod, and show theirs (on or off).
 # Needs the mod on the host's PC too: the host passes the choices on.
 net = on

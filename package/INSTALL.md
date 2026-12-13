@@ -1,12 +1,22 @@
-# ItR2 Avatars 0.6.0: how to install
+# ItR2 Avatars 0.2.0: how to install
 
 This mod swaps the player bodies in Into the Radius 2 for After the Fall avatars.
 Three avatars come with it: Rex, RexFTSPSlessmaterialslots and VoltexRex.
 
-**Please read this first.** So far this has only been tested in flat (desktop)
-mode on one PC. Sharing avatar choices over the network is new in 0.6.0 and has
-only been tested offline so far. The headset (VR) and real co-op are being tested
-right now, with you. If something looks wrong, we want to hear about it.
+Earlier test builds were labelled 0.5.0/0.6.0; renumbered.
+
+**Please read this first.** This is a test build. It has been played once in VR
+co-op, and this version fixes what that test found:
+
+- the forearm no longer twists into a thin rope when you turn your hand;
+- feet stand on the floor instead of 2 to 5 cm under it;
+- the paws are smaller (0.8), so guns no longer look like toys in them;
+- the wrist watch follows the avatar's wrist;
+- the belly and chest are pressed in much less under the vest;
+- ears and other shape settings saved in the avatar now show (a friend's ears);
+- your own first-person body costs less to draw.
+
+If something looks wrong, we want to hear about it.
 
 ## 1. Close the game
 
@@ -84,6 +94,13 @@ has a comment above it saying what it does. The ones you might change:
 - `hide_head = on` hides your own avatar's head from your view, so it doesn't
   block the camera. Other players still see it.
 - `tpose_rebind = on` turns on the T-pose rebuild (see below).
+- `material = game` uses the game's skin shader on the avatar. `own` uses plain
+  colour from the avatar's textures, without the game's skin detail.
+- `scale = 1.0` (advanced) makes the whole avatar bigger or smaller, from 0.8 to
+  1.2. Your hands follow your controllers, so below about 0.95 the paws no longer
+  sit exactly where your hands are, and above 1.05 your eyes are no longer at the
+  avatar's eyes. Leave it at 1.0 unless you know you want it. The paws are already
+  made smaller when the avatars are built; that isn't a setting.
 - `net = on` shares your choice with the other players and shows theirs. With
   `off`, nothing is sent and avatars.txt decides what the others wear on your screen.
 - `log_verbose = off`: leave it off unless we ask you to turn it on.
@@ -96,7 +113,7 @@ Start the game from Steam as usual. Once you are in a level, a small dark panel
 appears in the **top left corner of the game window on your monitor**. It does
 not appear in the headset. It looks like this:
 
-    ItR2 Avatars 0.6.0
+    ItR2 Avatars 0.2.0
     You: Rex_Quest_12_No_Feathers_Modified_FurCheeks
     F2 next avatar   F3 avatar on/off   T-pose 1.5 s: rebuild
     Net: synced through the host

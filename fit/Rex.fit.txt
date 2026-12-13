@@ -7,12 +7,18 @@
 # torso|hips <side> <up> <forward>: scale the skin of every bone under the
 #   humanoid Spine/Chest/UpperChest (torso) or Hips (hips) about that joint.
 # shrink <bone> <side> <up> <forward>: the same for one bone, about its own joint.
-torso 0.88 1.0 0.50
-hips  0.92 1.0 0.70
-shrink Belly     0.80 1.0 0.40
-shrink Breast_L  0.70 0.9 0.35
-shrink Breast_R  0.70 0.9 0.35
-shrink clavicle_l 1.0 1.0 0.75
-shrink clavicle_r 1.0 1.0 0.75
+torso 0.92 1.0 0.70
+hips  0.95 1.0 0.80
+shrink Belly     0.88 1.0 0.65
+shrink Breast_L  0.80 0.92 0.55
+shrink Breast_R  0.80 0.92 0.55
+shrink clavicle_l 1.0 1.0 0.85
+shrink clavicle_r 1.0 1.0 0.85
 # lean <bone> <degrees back>: tilt the bone back in the retarget pose (build_retarget.py).
 lean spine_03 5
+# 0.2.0: the shrink above was toned down a lot (the user found the belly far too
+# flat; the plate carrier clears it at these values, re-measured with gear_visibility.py).
+# pawscale <factor>: hands and fingers scaled about the wrist (paws were 1.3x a glove).
+pawscale 0.8
+# twistbones 1: forearm twist bones like the game's, so pronation spreads along the forearm.
+twistbones 1
