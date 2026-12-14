@@ -1,0 +1,161 @@
+# ItR2 VisualCues settings. Saved changes are picked up within two seconds, also while the game runs.
+# Lines are key = value. A line starting with # is a comment. The defaults need no editing.
+
+# ---- General ----
+
+# Everything on or off. Off: nothing is drawn, nothing is sent. (on or off)
+enabled = on
+
+# The small text panel at the bottom left of the desktop window. Never drawn in the headset. (on or off)
+overlay = on
+
+# Degrees left or right of where you face that count as in view. Nothing is drawn for anything inside it; up and down do not count. (20 to 150)
+view_angle = 60
+
+# ---- Enemy noise ----
+
+# A slim arc at the edge of your view toward an enemy you would hear beside or behind you. Orange; red and pulsing when close or closing in. (on or off)
+noise = on
+
+# Most noise arcs at once. Noises from one direction share one arc; the nearest directions win. (1 to 3)
+noise_max_markers = 2
+
+# Enemies farther away get no arc (gunfire has its own range below). (2 to 100)
+noise_range_meters = 20
+
+# Closer than this the arc is red and pulses. 0 = never. (0 to 50)
+noise_urgent_meters = 6
+
+# How far off the footsteps of a walking enemy count as audible. A running one counts up to noise_range_meters. (1 to 50)
+noise_walk_meters = 12
+
+# A moving enemy makes footsteps. One that stands still makes none. (on or off)
+noise_footsteps = on
+
+# Enemy voices, attacks and reloads. (on or off)
+noise_voices = on
+
+# The constant sound a fragment makes while it is near. (on or off)
+noise_idle = on
+
+# Enemies shooting. (on or off)
+gunfire = on
+
+# Gunfire farther away gets no arc. (5 to 300)
+gunfire_range_meters = 80
+
+# How long an arc stays after the enemy's last sound. (0.5 to 30)
+noise_duration_seconds = 2.5
+
+# An arc fades after this long even if the enemy keeps making noise. 0 = never. (0 to 120)
+noise_max_seconds = 6
+
+# After that, the same enemy gets no new arc for this long. (0 to 120)
+noise_repeat_seconds = 4
+
+# A pink arc with the word BOSS toward the cube boss when it makes a sound outside your view. (on or off)
+boss = on
+
+# Farther away it gets no arc. (5 to 300)
+boss_range_meters = 80
+
+# ---- The world ----
+
+# A violet arc toward an anomaly humming or discharging outside your view, once as you come near. (on or off)
+anomalies = on
+
+# Anomalies farther away get no arc. (2 to 60)
+anomaly_range_meters = 12
+
+# A violet arc toward a mission item that beeps or hums outside your view, once as you come near. (on or off)
+mission_items = on
+
+# Mission items farther away get no arc. (2 to 60)
+mission_item_range_meters = 12
+
+# A small TIDE ALARM line when your tablet's tide alarm starts, and TIDE when the tide itself begins. (on or off)
+tide = on
+
+# How long those lines stay. (1 to 30)
+tide_notice_seconds = 6
+
+# Arcs for other game sounds whose name contains one of sound_rule_words (doors, explosions). (on or off)
+sound_rules = off
+
+# word=LABEL pairs, separated by commas. log_sounds shows the real names.
+sound_rule_words = door=DOOR, explosion=BLAST, flare=FLARE
+
+# Such sounds farther away get no arc. (2 to 300)
+sound_rule_range_meters = 40
+
+# ---- The call ----
+
+# Double-click a thumbstick to call the other VisualCues players to you. The host needs the mod too. (on or off)
+call = on
+
+# Which stick's click sends the call: left, right or either. The game uses the stick clicks too (see README).
+call_thumbstick = left
+
+# double, single, or hold.
+call_press = double
+
+# Two clicks closer together than this are a double click. (0.15 to 1.5)
+call_double_click_seconds = 0.45
+
+# How long to hold the stick in, with call_press = hold. (0.1 to 5)
+call_hold_seconds = 0.6
+
+# One more key that counts as the left stick's click, by its Unreal name (for example Gamepad_LeftThumbstick). Empty = none.
+call_extra_key =
+
+# Show other players' calls. Off for a hearing player who only wants to send them. (on or off)
+call_show_incoming = on
+
+# A small line when your call went out. (on or off)
+call_sent_flash = on
+
+# A short buzz in the hand that clicked. (on or off)
+call_haptics = on
+
+# How long the caller's arc stays. A new call restarts it. (1 to 120)
+call_duration_seconds = 8
+
+# No second call inside this time. (0.5 to 60)
+call_cooldown_seconds = 1.5
+
+# Above 0: the caller's arc goes away once you are this close and facing them. (0 to 100)
+call_clear_meters = 0
+
+# How squarely you must face the caller for that. (5 to 90)
+call_facing_angle = 30
+
+# A faint thin circle on a caller you are looking at: the only thing ever drawn on something in view. (on or off)
+call_in_view_marker = on
+
+# ---- How it looks ----
+
+# Size of arcs and text. (0.3 to 3)
+hud_size = 1
+
+# How solid arcs and text are. (0.15 to 1)
+hud_opacity = 0.5
+
+# Radius of the ring the arcs sit on, as an angle from straight ahead. (8 to 40)
+hud_ring_degrees = 24
+
+# How far below straight ahead the text lines sit. (0 to 40)
+hud_text_degrees = 28
+
+# How far in front of your eyes the cues float, in metres. (0.4 to 5)
+hud_distance = 1.2
+
+# ---- Keys and logs ----
+
+# Ctrl+Shift+1 test arc, Ctrl+Shift+2 send a call, Ctrl+Shift+3 fake an incoming call. (on or off)
+keys = on
+
+# Write the game sounds the mod can see to the session log, for tuning. (on or off)
+log_sounds = off
+
+# More detail in the session log. (on or off)
+log_verbose = off

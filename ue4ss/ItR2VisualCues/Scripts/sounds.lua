@@ -1,0 +1,335 @@
+-- ItR2 VisualCues, what can be heard: reads the game's own sound state and tells the logic
+-- which enemy, anomaly or item made a sound. Nothing here changes the game.
+--
+-- Every signal was found in the class dumps and none has been seen in a running game yet.
+-- "Both" means it should work on the host and on a client, because each PC plays the sounds
+-- itself; the AI controllers and their states exist only on the host and are not used.
+--   footsteps  the enemy's place changes (both)
+--   voice      BPC_AIActionRender: its AttachedSound plays, or the replicated
+--              ActionRenderInfo changes (both)
+--   gunfire    mimics: the events OnStartFire / OnStartBurstFire / OnStopFire, fed by the
+--              replicated FireInfo; the clip's count going down; the gun's AudioComponent
+--              (both)
+--   attack     BPC_NPCMeleeAttack: Multicast_ClientStartAttack, Multicast_ChargeAttack (both)
+--   reload     mimics: Multicast_Reload (both)
+--   idle       fragments: Audio_Idle plays (both)
+--   creep      AN_Creep_Notify, the anim notify that plays a creep's steps and scissors (both).
+--              AudioCreep alone is not trusted: it looks like one MetaSound that always runs
+--              and only sounds when the notify triggers it.
+--   other      short sounds attached to the enemy, and sounds blueprints play near it (both
+--              where the blueprint runs on both)
+return function(M)
+    local L, safe, valid, addr = M.L, M.safe, M.valid, M.addr
+    local W = { enemies = {}, worlds = {}, players = {}, signals = {}, queue = {}, count = 0 }
+    local CM = 100
+
+    local function pos_of(o, comp)
+        local p = comp and o:K2_GetComponentLocation() or o:K2_GetActorLocation()
+        return { x = p.X / CM, y = p.Y / CM, z = p.Z / CM }
+    end
+    W.pos_of = pos_of
+    local function playing(c) return valid(c) and c:IsPlaying() == true end
+    local function dist(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2) end
+
+    -- The first time each signal fires goes to the log: that is how a test run shows which
+    -- of them are real.
+    local function signal(name, detail)
+        local n = (W.signals[name] or 0) + 1
+        W.signals[name] = n
+        if n == 1 then M.log("signal first seen: %s%s", name, detail and (" (" .. detail .. ")") or "") end
+        if M.on_signal then M.on_signal(name, detail, n) end
+    end
+    W.signal = signal
+
+    -- How far a component's sound carries, from its attenuation; nil when it does not say.
+    local function carries(c)
+        return safe(function()
+            local a = c.AttenuationSettings
+            if not valid(a) then a = c.Sound.AttenuationSettings end
+            if not valid(a) then return nil end
+            local s = a.Attenuation
+            local m = (s.FalloffDistance + s.AttenuationShapeExtents.X) / CM
+            return m > 0.5 and m < 2000 and m or nil
+        end)
+    end
+
+    ---------------------------------------------------------------------------------------
+    -- Who and what is around. Asked by class about once a second, never per frame.
+    ---------------------------------------------------------------------------------------
+    local ENEMY_CLASSES = { "/Script/IntoTheRadius2.RadiusAICharacterBase", "/Script/IntoTheRadius2.RadiusNonHumanAICharacter", "/Script/IntoTheRadius2.RadiusAIPawnBase" }
+    local function kind_of(name)
+        if name:find("Creep") then return "creep" elseif name:find("Fragment") then return "fragment"
+        elseif name:find("Mimic") then return "mimic" elseif name:find("Cube") then return "boss" end
+        return "enemy"
+    end
+    function W.refresh_enemies()
+        local seen = {}
+        for _, class in ipairs(ENEMY_CLASSES) do
+            for _, a in ipairs(M.actors(class)) do
+                local key = addr(a)
+                seen[key] = true
+                local e = W.enemies[key]
+                if not e or not valid(e.actor) then
+                    local name = a:GetClass():GetFName():ToString()
+                    W.count = W.count + 1
+                    W.enemies[key] = { actor = a, key = key, seq = W.count, name = name, kind = kind_of(name), move = {}, voice = {}, gun = {}, idle = {}, extra = {}, born = M.clock() }
+                    signal("enemy of class " .. name)
+                end
+            end
+        end
+        for key in pairs(W.enemies) do if not seen[key] then W.enemies[key] = nil end end
+    end
+    function W.enemy_pos(key)
+        local e = W.enemies[key]
+        if not e or not valid(e.actor) then return nil end
+        return e.pos
+    end
+
+    local ITEMS = "/Game/ITR2/BPs/Items/MissionItems/"
+    local WORLD_CLASSES = {
+        { class = "/Script/IntoTheRadius2.AnomalyBase", label = "ANOMALY", kind = "anomaly" },
+    }
+    for _, n in ipairs({ "BP_MissionCase", "BP_MissionItem3", "BP_MissionItem_Amplifier", "BP_MissionItem_OutdatedSensor", "BP_MissionItem_Compass",
+        "BP_MissionItem_PortalProbe_Prototype", "BP_MissionItem_RatCase" }) do
+        WORLD_CLASSES[#WORLD_CLASSES + 1] = { class = ITEMS .. n .. "." .. n .. "_C", label = "ITEM", kind = "item" }
+    end
+    function W.refresh_world()
+        local seen, cfg = {}, M.S()
+        for _, c in ipairs(WORLD_CLASSES) do
+            if (c.kind == "anomaly" and cfg.anomalies) or (c.kind == "item" and cfg.mission_items) then
+                for _, a in ipairs(M.actors(c.class)) do
+                    local key = addr(a)
+                    seen[key] = true
+                    if not W.worlds[key] then W.worlds[key] = { actor = a, key = key, label = c.label, kind = c.kind, name = a:GetClass():GetFName():ToString() } end
+                end
+            end
+        end
+        for key in pairs(W.worlds) do if not seen[key] then W.worlds[key] = nil end end
+    end
+
+    ---------------------------------------------------------------------------------------
+    -- Enemies: called five times a second for each one.
+    ---------------------------------------------------------------------------------------
+    local LOOPS = { AudioCreep = true, Audio_Idle = true, AudioMovement = true } -- read by name below
+    local function heard(e, kind, range, detail)
+        signal(e.kind .. " " .. kind, detail)
+        if e.kind == "boss" then return M.on_boss(e, kind) end
+        M.on_enemy(e, kind, range)
+    end
+
+    local function voice(e, now)
+        local r = e.actor.BPC_AIActionRender
+        if not valid(r) then return end
+        -- The tag and the number of the sound it last played; a change is a new sound.
+        local info = safe(function()
+            local i = r.ActionRenderInfo
+            return i.ActionTag.TagName:ToString() .. "#" .. tostring(i.RandSoundsArrayIndex)
+        end)
+        local changed = info and e.voice.info and info ~= e.voice.info
+        e.voice.info = info or e.voice.info
+        if changed then e.voice.till = now + 1.0 end
+        local on, constant = L.oneshot(e.voice, now, playing(r.AttachedSound), 12)
+        if constant then M.log("%s: its voice component never stops; only changes of its action count now", e.name) end
+        if on or now < (e.voice.till or 0) then heard(e, "voice", nil, info) end
+    end
+
+    local function gunfire(e, now, d)
+        local cfg, gun = M.S(), e.actor.RadiusAIFirearm
+        if not valid(gun) then return end
+        local ammo = gun.CurrentAmmoInClip
+        if type(ammo) == "number" then
+            if e.gun.ammo and ammo < e.gun.ammo then e.gun.shot = now; signal("mimic clip counts down") end
+            e.gun.ammo = ammo
+        end
+        local on, constant = L.oneshot(e.gun, now, playing(gun.AudioComponent), 10)
+        if constant then M.log("%s: its gun's sound component never stops; the shots themselves count now", e.name) end
+        if on then signal("mimic gun component plays") end
+        -- A burst without a stop event still ends: nobody fires for 12 s in one go.
+        if e.gun.firing and now - e.gun.firing > 12 then e.gun.firing = nil end
+        if (on or e.gun.firing or now - (e.gun.shot or -10) < 0.6) and cfg.gunfire and d <= cfg.gunfire_range_meters then heard(e, "gunfire", cfg.gunfire_range_meters) end
+    end
+
+    function W.poll_enemy(e, now, head)
+        local cfg, a = M.S(), e.actor
+        if not valid(a) then W.enemies[e.key] = nil; return end
+        e.pos = pos_of(a)
+        local d = dist(e.pos, head)
+        local far = math.max(cfg.noise_range_meters, cfg.gunfire and e.kind == "mimic" and cfg.gunfire_range_meters or 0, e.kind == "boss" and cfg.boss_range_meters or 0)
+        if d > far then e.move.at, e.gun.ammo = nil, nil; return end
+        if a.bHidden == true then return end
+        if e.kind == "mimic" then gunfire(e, now, d) end
+        if e.kind == "boss" then
+            voice(e, now)
+            if L.oneshot(e.idle, now, playing(a.AudioMovement), 20) then heard(e, "movement") end
+            return
+        end
+        if d > cfg.noise_range_meters then e.move.at = nil; return end
+        local speed = L.mover(e.move, now, e.pos)
+        if cfg.noise_footsteps and d <= L.footstep_range(speed, cfg) then heard(e, speed >= L.RUN and "running" or "footsteps") end
+        if cfg.noise_voices then voice(e, now) end
+        if cfg.noise_idle and e.kind == "fragment" and playing(a.Audio_Idle) then
+            e.idle.range = e.idle.range or carries(a.Audio_Idle) or cfg.noise_walk_meters
+            if d <= e.idle.range then heard(e, "idle sound", e.idle.range) end
+        end
+        -- Short sounds attached to it (native anim notifies and the like), once a second.
+        if cfg.noise_voices and now >= (e.scan_at or 0) then
+            e.scan_at = now + 1
+            for _, c in ipairs(M.components(a, "/Script/Engine.AudioComponent")) do
+                local name = c:GetFName():ToString()
+                if not LOOPS[name] then
+                    local o = e.extra[name] or {}
+                    e.extra[name] = o
+                    -- The footstep player may run all the time; movement decides about steps.
+                    if not name:find("[Ff]ootstep") and L.oneshot(o, now, playing(c), 5) and now - e.born > 3 then
+                        heard(e, "attached sound", nil, name)
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    -- Events from the hooks, a tenth of a second later at most. The hooks themselves only
+    -- note who and what, because they run inside the game's own calls.
+    function W.drain(now, head)
+        local q = W.queue
+        if #q == 0 then return end
+        W.queue = {}
+        local cfg = M.S()
+        for _, ev in ipairs(q) do
+            if ev.kind == "sound" then M.on_sound(ev)
+            elseif ev.kind == "discharge" then M.on_discharge(ev)
+            else
+                local e = W.enemies[ev.who]
+                if e and valid(e.actor) then
+                    if ev.kind == "fire" then e.gun.firing = now; signal("mimic fire event")
+                    elseif ev.kind == "ceasefire" then e.gun.firing = nil
+                    elseif cfg.noise_voices or ev.kind == "steps" then
+                        e.pos = pos_of(e.actor)
+                        if dist(e.pos, head) <= cfg.noise_range_meters then heard(e, ev.kind) end
+                    end
+                end
+            end
+        end
+    end
+
+    ---------------------------------------------------------------------------------------
+    -- Anomalies and mission items, twice a second.
+    ---------------------------------------------------------------------------------------
+    function W.poll_world(w, now, head)
+        local a, cfg = w.actor, M.S()
+        if not valid(a) then W.worlds[w.key] = nil; return end
+        w.pos = pos_of(a)
+        local limit = w.kind == "anomaly" and cfg.anomaly_range_meters or cfg.mission_item_range_meters
+        local d = dist(w.pos, head)
+        if d > limit then return end
+        if w.kind == "item" then
+            -- One somebody carries is not a thing to find.
+            if valid(safe(function() return a:GetAttachParentActor() end)) then return end
+            for _, p in ipairs(W.players) do if dist(p, w.pos) < 1.5 then return end end
+        end
+        if not w.comps then
+            w.comps = M.components(a, "/Script/Engine.AudioComponent")
+            w.range = {}
+            for i, c in ipairs(w.comps) do w.range[i] = carries(c) or limit end
+        end
+        for i, c in ipairs(w.comps) do
+            if playing(c) and d <= w.range[i] then
+                signal(w.kind .. " sound", w.name)
+                M.on_world(w)
+                return
+            end
+        end
+    end
+
+    ---------------------------------------------------------------------------------------
+    -- The tide: the alarm of the tablet you carry, and the game's tide sound.
+    ---------------------------------------------------------------------------------------
+    function W.tide(pawn, head)
+        local alarm = false
+        for _, t in ipairs(M.actors("/Game/ITR2/BPs/Items/Equipment/Tablet/BP_Tablet.BP_Tablet_C")) do
+            if t.TideAlarm == true and t.TideBeeperOn ~= false and dist(pos_of(t), head) < 4 then alarm = true end
+        end
+        local pp = pawn.BPC_PlayerPostProcess
+        local wave = valid(pp) and (pp.TideAudioStarted == true or playing(pp.TideAudio)) or false
+        if alarm then signal("tablet tide alarm") end
+        if wave then signal("tide sound") end
+        return alarm, wave
+    end
+
+    ---------------------------------------------------------------------------------------
+    -- Hooks. A blueprint's functions exist only while it is loaded, so each is looked for
+    -- again every few seconds, and hooked again if the blueprint was loaded anew.
+    ---------------------------------------------------------------------------------------
+    local function note(kind, who, more)
+        if #W.queue >= 200 then return end
+        local ev = more or {}
+        ev.kind, ev.who = kind, who
+        W.queue[#W.queue + 1] = ev
+    end
+    local function self_actor(kind) return function(ctx) note(kind, addr(ctx:get())) end end
+    local function owner(kind) return function(ctx) note(kind, addr(ctx:get():GetOwner())) end end
+    local function notify_owner(kind) return function(_, mesh) note(kind, addr(mesh:get():GetOwner())) end end
+    local AI = "/Game/ITR2/BPs/AI/"
+    local MIMIC = AI .. "Enemies/Mimic/BP_RadiusNPCCharacterMimicBase.BP_RadiusNPCCharacterMimicBase_C:"
+    local FRAG = AI .. "Enemies/Fragment/BP_RadiusNPCCharacterFragmentBase.BP_RadiusNPCCharacterFragmentBase_C:"
+    local MELEE = AI .. "Misc/BPC_NPCMeleeAttack.BPC_NPCMeleeAttack_C:"
+    local ANOM = "/Game/ITR2/BPs/Anomalies/"
+    local function discharge(ctx) note("discharge", addr(ctx:get())) end
+    W.HOOKS = {
+        { MIMIC .. "OnStartFire", self_actor("fire") },
+        { MIMIC .. "OnStartBurstFire", self_actor("fire") },
+        { MIMIC .. "OnStopFire", self_actor("ceasefire") },
+        { MIMIC .. "Multicast_Reload", self_actor("reload") },
+        { FRAG .. "Multicast_OnExploded", self_actor("explosion") },
+        { MELEE .. "Multicast_ClientStartAttack", owner("attack") },
+        { MELEE .. "Multicast_ChargeAttack", owner("attack") },
+        { AI .. "Enemies/Spawn/AN_Creep_Notify.AN_Creep_Notify_C:Received_Notify", notify_owner("creep sound") },
+        { AI .. "Enemies/Fragment/AN_FragmentFootmark.AN_FragmentFootmark_C:Received_Notify", notify_owner("steps") },
+        { ANOM .. "BP_Anomaly_Statica.BP_Anomaly_Statica_C:Multicast_Discharge", discharge },
+        { ANOM .. "BP_Anomaly_Portal.BP_Anomaly_Portal_C:Multicast_UnfoldEvent", discharge },
+    }
+    -- Sounds blueprints play at a place (native functions: one hook each, for good).
+    local function at_place(_, _, sound, loc)
+        local s, p = sound:get(), loc:get()
+        if valid(s) then note("sound", nil, { name = s:GetFName():ToString(), pos = { x = p.X / CM, y = p.Y / CM, z = p.Z / CM } }) end
+    end
+    local function attached(_, sound, to)
+        local s, c = sound:get(), to:get()
+        if valid(s) and valid(c) then note("sound", nil, { name = s:GetFName():ToString(), pos = pos_of(c, true) }) end
+    end
+    local GS = "/Script/Engine.GameplayStatics:"
+    W.NATIVE = { { GS .. "PlaySoundAtLocation", at_place }, { GS .. "SpawnSoundAtLocation", at_place }, { GS .. "SpawnSoundAttached", attached } }
+
+    local function guarded(h)
+        return function(...)
+            if not M.wants_sounds() then return end
+            local ok, err = pcall(h[2], ...)
+            if not ok then
+                h.errors = (h.errors or 0) + 1
+                if h.errors <= 2 then M.log("hook %s: %s", h[1]:match("[^.]+$"), tostring(err)) end
+            end
+        end
+    end
+    function W.hook_up()
+        for _, list in ipairs({ W.HOOKS, W.NATIVE }) do
+            for _, h in ipairs(list) do
+                if (h.fails or 0) < 3 then
+                    local f = StaticFindObject(h[1])
+                    local at = valid(f) and addr(f) or nil
+                    if at and at ~= h.at then
+                        local ok, err = pcall(RegisterHook, h[1], guarded(h))
+                        if ok then h.at = at; M.vlog("hooked %s", h[1]:match("[^.]+$"))
+                        else h.fails = (h.fails or 0) + 1; M.log("hook %s failed: %s", h[1]:match("[^.]+$"), tostring(err)) end
+                    end
+                end
+            end
+        end
+    end
+    function W.hook_line()
+        local n, of = 0, 0
+        for _, list in ipairs({ W.HOOKS, W.NATIVE }) do for _, h in ipairs(list) do of = of + 1; if h.at then n = n + 1 end end end
+        return string.format("%d of %d hooks in place (the rest wait until the game loads that enemy or anomaly)", n, of)
+    end
+    return W
+end
