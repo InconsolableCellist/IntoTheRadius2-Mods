@@ -1,7 +1,8 @@
 #!/bin/bash
-# usage: restore.sh <tag>  -- make Documents\My Games\IntoTheRadius2 identical to the after-newgame backup, verify by hash
+# usage: restore.sh <tag> <snapshot dir>  -- make Documents\My Games\IntoTheRadius2 identical to the snapshot
+# run.sh took just before this run, verify by hash. Never an older backup: the player plays between runs.
 TAG=${1:-manual}
-B="/mnt/c/dev/itr2-mod/savebackup/after-newgame-20261212-091654"
+B="$2"; [ -n "$B" ] && [ -d "$B" ] || { echo "restore: no snapshot given, nothing touched"; exit 2; }
 D="/mnt/c/Users/$WINUSER/Documents/My Games/IntoTheRadius2"
 Q="/mnt/c/dev/itr2-mod/savequarantine/$TAG"
 hashes() { ( cd "$1" && find . -type f -print0 | sort -z | xargs -0 sha256sum ); }
@@ -12,5 +13,5 @@ echo "restore: differences before restore:"; diff <(echo "$before") <(hashes "$B
 ( cd "$D" && find . -type f ) | while read -r f; do
   if [ ! -f "$B/$f" ]; then mkdir -p "$Q/$(dirname "$f")"; mv "$D/$f" "$Q/$f"; echo "  moved extra file $f to $Q"; fi
 done
-cp -r "$B/." "$D/"  # fresh mtimes: the restored copy must look newest to Steam Cloud
+cp -rp "$B/." "$D/"
 if [ "$(hashes "$D")" == "$(hashes "$B")" ]; then echo "restore: VERIFIED identical to $B ($(hashes "$B" | wc -l) files)"; else echo "restore: !!! MISMATCH AFTER RESTORE"; diff <(hashes "$D") <(hashes "$B"); exit 1; fi

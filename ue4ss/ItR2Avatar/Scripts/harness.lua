@@ -587,6 +587,20 @@ local function third_person_shot(idx)
         local ok, err = pcall(gear_shots, idx, pawn, "local"); if not ok then log("gear capture failed: %s", tostring(err)) end
         if valid(standin) then ok, err = pcall(gear_shots, idx, standin, "standin"); if not ok then log("gear capture failed: %s", tostring(err)) end end
     end
+    if cfg.headtest == "1" and valid(avatar_fp) then
+        -- The owner-only copy alone, from its front and side: as built (frame 0), then as a leader-pose follower (frame 1).
+        if idx == 1 then
+            avatar_fp:UnHideBoneByName(FName("Head")); avatar_fp:SetLeaderPoseComponent(avatar_comp, true, false); avatar_fp:HideBoneByName(FName("Head"), 0)
+        end
+        log("headtest %d: hidden on owner copy %s, on full avatar %s", idx, tostring(avatar_fp:IsBoneHiddenByName(FName("Head"))), tostring(avatar_comp:IsBoneHiddenByName(FName("Head"))))
+        local h = avatar_comp:GetSocketLocation(FName("Head"))
+        local f = pawn:GetActorForwardVector()
+        local y = math.deg(math.atan(f.Y, f.X))
+        avatar_comp:SetVisibility(false, false); avatar_fp:SetOnlyOwnerSee(false)
+        pcall(capture, string.format("%s-%02d-head-front.png", cfg.shotname, idx), { X = h.X + f.X * 110, Y = h.Y + f.Y * 110, Z = h.Z + 10 }, y + 180, -8, pawn)
+        pcall(capture, string.format("%s-%02d-head-side.png", cfg.shotname, idx), { X = h.X - f.Y * 110, Y = h.Y + f.X * 110, Z = h.Z + 10 }, y - 90, -8, pawn)
+        avatar_comp:SetVisibility(true, false); avatar_fp:SetOnlyOwnerSee(true)
+    end
     if cfg.fp == "1" then local ok, err = pcall(fp_shot, idx); if not ok then log("fp capture failed: %s", tostring(err)) end end
     if valid(state.holster_item) then
         local a = state.holster_item

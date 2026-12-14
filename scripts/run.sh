@@ -9,11 +9,15 @@ while true; do
   sleep 10
 done
 echo "lock taken $(date -Is)" >> $LOG
+SNAP=/mnt/c/dev/itr2-mod/savebackup/run-$TAG-$(date +%Y%m%d-%H%M%S)
+if ! { mkdir -p "$SNAP" && cp -rp "/mnt/c/Users/$WINUSER/Documents/My Games/IntoTheRadius2/." "$SNAP/"; }; then
+  echo "save snapshot failed; not launching" | tee -a $LOG; rm -f $L/itr2; rmdir $L; exit 4
+fi
 U=/mnt/c/dev/itr2-mod/game/IntoTheRadius2/Binaries/Win64/ue4ss/UE4SS.log
 rm -f "$U"
 # Milestones (env MILESTONES): default = mod loaded within 45 s of start.
 /mnt/c/dev/itr2-mod/scripts/watchdog.sh $LOG "$U" "${MILESTONES:-ItR2Avatar\] loaded@45}" &
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\dev\itr2-mod\scripts\launch.ps1' -GameArgs "$ARGS" -TimeoutSec $TO -Tag $TAG 2>&1 | stdbuf -oL tr -d '\r' >> $LOG
 rm -f $L/itr2; rmdir $L; echo "lock released $(date -Is)" >> $LOG
-/mnt/c/dev/itr2-mod/scripts/restore.sh "$TAG" >> $LOG 2>&1
+/mnt/c/dev/itr2-mod/scripts/restore.sh "$TAG" "$SNAP" >> $LOG 2>&1
 tail -5 $LOG

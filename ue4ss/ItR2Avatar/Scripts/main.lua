@@ -499,7 +499,9 @@ local function apply(p, is_local, player_name)
     end
     local rec = setmetatable({ body = b, comp = make(), preset = choice, shown = false, born = os.clock(), checks = 0 }, { __index = base })
     if is_local then
-        rec.fp = make(S.fp_leader ~= "off" and rec.comp or nil)
+        -- A mesh that copies another's pose (leader pose) ignores its own hidden bones, so the
+        -- head only goes away on a copy that runs the retarget itself.
+        rec.fp = make(S.hide_head == "off" and rec.comp or nil)
         rec.comp:SetOwnerNoSee(true)
         rec.fp:SetOnlyOwnerSee(true)
         rec.fp:SetCastShadow(false)
