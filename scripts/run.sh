@@ -16,7 +16,7 @@ fi
 U=/mnt/c/dev/itr2-mod/game/IntoTheRadius2/Binaries/Win64/ue4ss/UE4SS.log
 rm -f "$U"
 # Milestones (env MILESTONES): default = mod loaded within 45 s of start.
-/mnt/c/dev/itr2-mod/scripts/watchdog.sh $LOG "$U" "${MILESTONES:-ItR2Avatar\] loaded@45}" &
+/mnt/c/dev/itr2-mod/scripts/watchdog.sh $LOG "$U" "${MILESTONES:-Avatars .* loaded from@45}" &
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\dev\itr2-mod\scripts\launch.ps1' -GameArgs "$ARGS" -TimeoutSec $TO -Tag $TAG 2>&1 | stdbuf -oL tr -d '\r' >> $LOG
 rm -f $L/itr2; rmdir $L; echo "lock released $(date -Is)" >> $LOG
 /mnt/c/dev/itr2-mod/scripts/restore.sh "$TAG" "$SNAP" >> $LOG 2>&1

@@ -30,6 +30,12 @@ tpose_rebind = on
 # are already made smaller (0.8) when the avatars are converted.
 scale = 1.0
 
+# Your elbows: natural (they swing out so the wrist stays straight) or game (the game's own, tucked in).
+elbows = natural
+
+# Keep the paw exactly on what it holds while you move (on or off).
+hand_anchor = on
+
 # The avatar's surface: game (the game's skin shader) or own (plain colour, no skin detail).
 material = game
 

@@ -181,6 +181,99 @@ def apply_lean(rc, mesh, name):
         log(f"lean {bone} back {deg} degrees (tip moves back {best[0]:.1f} cm)")
 
 
+TGT = unreal.RetargetSourceOrTarget.TARGET
+
+
+def posed(mesh, rc=None):
+    """bone -> (position, rotation) function in component space: the reference pose, with the
+    target retarget pose's rotation offsets applied when rc is given."""
+    pose = unreal.AnimPoseExtensions.get_reference_pose(mesh.skeleton)
+    LOCAL = unreal.AnimPoseSpaces.LOCAL
+    cache = {}
+
+    def at(b):
+        b = str(b)
+        if b in cache:
+            return cache[b]
+        t = unreal.AnimPoseExtensions.get_bone_pose(pose, b, LOCAL)
+        parent = parent_of(b, t)
+        q = t.rotation
+        if rc:
+            q = qmul(q, rc.get_rotation_offset_for_retarget_pose_bone(b, TGT))
+        if parent in ("None", ""):
+            r = (t.translation, q)
+        else:
+            pp, pq = at(parent)
+            r = (pp + pq.rotate_vector(t.translation), qmul(pq, q))
+        cache[b] = r
+        return r
+
+    # Python has no "parent of a bone": take the first bone whose reference transform,
+    # with this bone's local transform on top, lands on this bone's.
+    world = {str(b): unreal.AnimPoseExtensions.get_bone_pose(pose, b, unreal.AnimPoseSpaces.WORLD)
+             for b in unreal.AnimPoseExtensions.get_bone_names(pose)}
+
+    def parent_of(b, t):
+        w = world[b]
+        for n, p in world.items():
+            if n == b:
+                return "None"  # parents come first; none before it, so it is the root
+            if (p.translation + p.rotation.rotate_vector(t.translation) - w.translation).length() < 0.01:
+                q = qmul(p.rotation, t.rotation)
+                if abs(q.x * w.rotation.x + q.y * w.rotation.y + q.z * w.rotation.z + q.w * w.rotation.w) > 0.99999:
+                    return n
+        return "None"
+
+    return at
+
+
+def direction(at, a, b):
+    d = at(b)[0] - at(a)[0]
+    return d.normal()
+
+
+def between(a, b):
+    """Shortest rotation taking unit vector a to unit vector b."""
+    c = a.cross(b)
+    w = 1.0 + a.dot(b)
+    q = unreal.Quat(c.x, c.y, c.z, w)
+    n = math.sqrt(q.x ** 2 + q.y ** 2 + q.z ** 2 + q.w ** 2)
+    return unreal.Quat(q.x / n, q.y / n, q.z / n, q.w / n)
+
+
+def deg(a, b):
+    return math.degrees(math.acos(max(-1.0, min(1.0, a.dot(b)))))
+
+
+def align_fingers(rc, src_mesh, dst_mesh):
+    """Give the target's retarget pose the source's finger directions, segment by segment.
+
+    Auto align leaves the fingers as they are: the game's rest fingers are curled, an
+    avatar's T-pose fingers are straight, and that difference was then missing from every
+    grip (2026-12-13: second joints 37 degrees on Rex against the game's 71 on a pistol).
+    The last joint has no child bone to aim and stays in line with the one before it.
+    """
+    src = posed(src_mesh)
+    for side in ("l", "r"):
+        dst = posed(dst_mesh, rc)
+        log(f"align check {side}: upper arm {deg(direction(src, 'upperarm_' + side, 'lowerarm_' + side), direction(dst, 'upperarm_' + side, 'lowerarm_' + side)):.1f}, "
+            f"forearm {deg(direction(src, 'lowerarm_' + side, 'hand_' + side), direction(dst, 'lowerarm_' + side, 'hand_' + side)):.1f} deg off (0 = our pose maths agrees with the retargeter's)")
+        for f in ("thumb", "index", "middle", "ring", "pinky"):
+            b = [f"{f}_0{k}_{side}" for k in (1, 2, 3)]
+            line = []
+            for k in (0, 1):
+                dst = posed(dst_mesh, rc)
+                have, want = direction(dst, b[k], b[k + 1]), direction(src, b[k], b[k + 1])
+                before = deg(have, want)
+                r = dst(b[k])[1]
+                q_local = qmul(qmul(r.inversed(), between(have, want)), r)
+                old = rc.get_rotation_offset_for_retarget_pose_bone(b[k], TGT)
+                rc.set_rotation_offset_for_retarget_pose_bone(b[k], qmul(old, q_local), TGT)
+                dst = posed(dst_mesh, rc)
+                line.append(f"{before:.0f} -> {deg(direction(dst, b[k], b[k + 1]), want):.0f}")
+            log(f"finger {f}_{side}: degrees off the game's rest pose, joint 1 {line[0]}, joint 2 {line[1]}")
+
+
 # The retargeted foot goal lands lower than the game's ankle by this much with a
 # zero static offset (measured in game 2026-12-12 on Rex: offsets -2.6, 0 and +5 cm
 # put the ankle 6.5, 3.9 and -1.2 cm below the game's, so the offset is world Z
@@ -233,6 +326,7 @@ def main():
         log("auto-aligned the target retarget pose")
     except Exception as e:  # noqa: BLE001
         log(f"auto align failed: {e}")
+    align_fingers(rc, proxy, mesh)
     apply_lean(rc, mesh, name)
     for ch in unreal.IKRigController.get_controller(dst).get_retarget_chains():
         cn = ch.get_editor_property("chain_name")
@@ -241,6 +335,15 @@ def main():
         goal = ch.get_editor_property("ik_goal_name")
         dctl = unreal.IKRigController.get_controller(dst)
         end = str(dctl.get_retarget_chain_end_bone(cn))
+        if any(f in str(cn) for f in ("Thumb", "Index", "Middle", "Ring", "Pinky")):
+            # Joint for joint. The default mixes neighbouring joints by how far along the
+            # finger they sit, which took another 16 degrees off the second joint's curl.
+            fk = s.get_editor_property("fk")
+            fk.set_editor_property("rotation_mode", unreal.RetargetRotationMode.ONE_TO_ONE)
+            s.set_editor_property("fk", fk)
+            rc.set_retarget_chain_settings(cn, s)
+            log(f"finger chain {cn}: one to one")
+            continue
         if goal and str(goal) != "None" and "Leg" in str(cn):
             # Feet on the floor. Both leg chains end at the ankle now; the goal
             # is the game's ankle, lowered by how much lower the avatar's ankle
@@ -270,6 +373,10 @@ def main():
 
     abp = unreal.ItR2AvatarToolsLibrary.make_retarget_anim_blueprint(mesh, rtg, folder, f"ABP_{name}")
     log(f"anim blueprint: {abp.get_path_name() if abp else 'FAILED'}")
+    # The same arm nodes as a post-process pass for the game's own (hidden) body, so what
+    # it carries on its arms (knife, pouch, arm patch) follows the elbows too.
+    arms = unreal.ItR2AvatarToolsLibrary.make_retarget_anim_blueprint(proxy, None, ROOT + "/Shared", "ABP_BodyArms")
+    log(f"body arms blueprint: {arms.get_path_name() if arms else 'FAILED'}")
     log("done")
 
 

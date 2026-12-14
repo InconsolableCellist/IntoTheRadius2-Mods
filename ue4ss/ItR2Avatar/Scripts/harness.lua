@@ -89,6 +89,7 @@ local function capture(filename, loc, yaw, pitch, only_actor)
     if only_actor then
         safe(function() cc:ClearShowOnlyComponents() end)
         safe(function() cc:ShowOnlyActorComponents(only_actor, true) end)
+        if SHOW_ALSO and valid(SHOW_ALSO) then safe(function() cc:ShowOnlyActorComponents(SHOW_ALSO, true) end) end
         cc.PrimitiveRenderMode = 2 -- PRM_UseShowOnlyList
     else
         cc.PrimitiveRenderMode = 0 -- PRM_LegacySceneCapture
@@ -664,7 +665,172 @@ local function third_person_shot(idx)
     end
 end
 
-LoopAsync(1000, function()
+-- armtest=1: a gun in the right hand, both hands held in front and moved; logs how far each
+-- copy of the hand slips against the gun, the elbow, and captures the grip and the arms.
+local arm = { n = 0 }
+local function vsub(a, b) return { X = a.X - b.X, Y = a.Y - b.Y, Z = a.Z - b.Z } end
+local function vdot(a, b) return a.X * b.X + a.Y * b.Y + a.Z * b.Z end
+local function vlen(a) return math.sqrt(vdot(a, a)) end
+local function bone(c, n) return c:GetSocketLocation(FName(n)) end
+local function in_actor(a, p)
+    local d = vsub(p, a:K2_GetActorLocation())
+    return { X = vdot(d, a:GetActorForwardVector()), Y = vdot(d, a:GetActorRightVector()), Z = vdot(d, a:GetActorUpVector()) }
+end
+-- Static poses after the moving part: forward, out (per side), up from the pawn root, pitch, yaw in, roll.
+local ARM_POSES = {
+    { "aim", 48, 6, 142, 80, 5, 0 }, { "sides", 6, 27, 82, 0, 0, 0 }, { "ready", 30, 12, 120, 60, 25, 0 },
+    { "up", 25, 25, 195, 150, 0, 0 }, { "shoulder", -2, 16, 152, 150, 0, 0 }, { "crossed", 26, -14, 118, 45, 50, 0 },
+}
+local function arm_static(q)
+    local o, f, r = pawn:K2_GetActorLocation(), pawn:GetActorForwardVector(), pawn:GetActorRightVector()
+    local yaw = math.deg(math.atan(f.Y, f.X))
+    for side, sy in pairs({ ["Left Grip Motion Controller"] = -1, ["Right Grip Motion Controller"] = 1 }) do
+        local mc = comp_named(pawn, side)
+        local rt = q[3] * sy
+        safe(function() mc:K2_SetWorldLocationAndRotation({ X = o.X + f.X * q[2] + r.X * rt, Y = o.Y + f.Y * q[2] + r.Y * rt, Z = o.Z + q[4] },
+            { Pitch = q[5], Yaw = yaw - q[6] * sy, Roll = q[7] * sy }, false, {}, true) end)
+    end
+end
+local function arm_pose(phase, roll)
+    for side, sy in pairs({ ["Left Grip Motion Controller"] = -1, ["Right Grip Motion Controller"] = 1 }) do
+        local mc = comp_named(pawn, side)
+        if valid(mc) then
+            local o, f, r = pawn:K2_GetActorLocation(), pawn:GetActorForwardVector(), pawn:GetActorRightVector()
+            local fw, rt, up = 30 + 6 * math.sin(phase), 14 * sy + 5 * math.sin(phase * 0.7), 118 + 5 * math.sin(phase * 1.3)
+            local yaw = math.deg(math.atan(f.Y, f.X))
+            safe(function() mc:K2_SetWorldLocationAndRotation({ X = o.X + f.X * fw + r.X * rt, Y = o.Y + f.Y * fw + r.Y * rt, Z = o.Z + up },
+                { Pitch = 0, Yaw = yaw - 15 * sy, Roll = roll * sy }, false, {}, true) end)
+        end
+    end
+end
+local function angle(a, b) return math.deg(math.acos(math.max(-1, math.min(1, vdot(a, b) / (vlen(a) * vlen(b) + 1e-9))))) end
+local function arm_report(tag)
+    local rec = APPLIED[pawn:GetFullName()]
+    for _, sd in ipairs({ "l", "r" }) do
+        for _, e in ipairs({ { "game", body }, { "avatar", rec.comp } }) do
+            local s, b, h, m = bone(e[2], "upperarm_" .. sd), bone(e[2], "lowerarm_" .. sd), bone(e[2], "hand_" .. sd), bone(e[2], "middle_01_" .. sd)
+            local r = pawn:GetActorRightVector()
+            local sign = sd == "l" and -1 or 1
+            log("arm %s %s %s: elbow %.0f deg, elbow out %.1f cm, down %.1f cm from the shoulder, wrist bend %.0f deg, hand (%.0f %.0f %.0f)", tag, sd, e[1],
+                angle(vsub(s, b), vsub(h, b)), sign * vdot(vsub(b, s), r), s.Z - b.Z, angle(vsub(h, b), vsub(m, h)), h.X, h.Y, h.Z)
+        end
+    end
+end
+local function curl(c, f, sd)
+    local a, b, d, h = bone(c, f .. "_01_" .. sd), bone(c, f .. "_02_" .. sd), bone(c, f .. "_03_" .. sd), bone(c, "hand_" .. sd)
+    return string.format("%s %.0f/%.0f", f, angle(vsub(a, h), vsub(b, a)), angle(vsub(b, a), vsub(d, b)))
+end
+local function arm_shots(tag, focus, dist)
+    local f = pawn:GetActorForwardVector()
+    local y0 = math.deg(math.atan(f.Y, f.X))
+    local rec = APPLIED[pawn:GetFullName()]
+    if valid(rec.fp) then rec.fp:SetVisibility(false, false) end
+    for _, off in ipairs({ 0, 90, -90, 160 }) do
+        local yy = math.rad(y0 + off)
+        pcall(capture, string.format("%s-%s-%d.png", cfg.shotname, tag, off), { X = focus.X + math.cos(yy) * dist, Y = focus.Y + math.sin(yy) * dist, Z = focus.Z + dist * 0.15 }, y0 + off + 180, -8, pawn)
+    end
+    if valid(rec.fp) then rec.fp:SetVisibility(true, false) end
+end
+local function arm_start()
+    local ph = pawn.PhysicsHandRight
+    log("armtest: physics hand %s parent %s", ph:GetFullName(), tostring(safe(function() return ph:GetAttachParent():GetFullName() end)))
+    local pl, gun, gd = pawn:K2_GetActorLocation(), nil, 1e18
+    for _, a in ipairs(FindAllOf("RadiusFirearmBase") or {}) do
+        local l = safe(function() return a:K2_GetActorLocation() end)
+        local n = safe(function() return a:GetFullName() end) or ""
+        if l then local d = vlen(vsub(l, pl)); if d < gd then gun, gd = a, d end end
+    end
+    arm.gun = gun; SHOW_ALSO = gun
+    if valid(gun) then
+        log("armtest: ForceGrab %s", tostring(safe(function() pawn.PlayerGrip:ForceGrab(1, gun); return true end)))
+    end
+    for i = 0, body:GetNumChildrenComponents() - 1 do
+        local c = body:GetChildComponent(i)
+        if valid(c) then
+            local rl, so = c.RelativeLocation, c:GetAttachSocketName():ToString()
+            log("armtest child: %s (%s) of %s on %s, parent bone %s, rel (%.1f %.1f %.1f)", c:GetFName():ToString(), c:GetClass():GetFName():ToString(), safe(function() return c:GetOwner():GetFName():ToString() end) or "?",
+                so, safe(function() return body:GetSocketBoneName(FName(so)):ToString() end) or "?", rl.X, rl.Y, rl.Z)
+        end
+    end
+    arm.t0 = os.clock(); arm.on = true; arm.stats = {}
+end
+local function arm_tick()
+    if not arm.on or not valid(pawn) then return end
+    local t = os.clock() - arm.t0
+    local rec = APPLIED[pawn:GetFullName()]
+    if not rec or not valid(rec.comp) then return end
+    -- Read last frame's result first, then move on.
+    if t > 6 and t < 14 and valid(arm.gun) then
+        local ph = pawn.PhysicsHandRight
+        for k, c in pairs({ phys = ph, game = body, avatar = rec.comp, fp = rec.fp }) do
+            local p = in_actor(arm.gun, bone(c, "hand_r"))
+            local s = arm.stats[k] or { n = 0, X = 0, Y = 0, Z = 0, X2 = 0, Y2 = 0, Z2 = 0 }
+            s.n = s.n + 1
+            for _, ax in ipairs({ "X", "Y", "Z" }) do s[ax] = s[ax] + p[ax]; s[ax .. "2"] = s[ax .. "2"] + p[ax] ^ 2 end
+            arm.stats[k] = s
+        end
+        if t > 8 and t < 9 then
+            local mc = comp_named(pawn, "Right Grip Motion Controller")
+            local c_, p_, g_, a_, b_, o_ = mc:K2_GetComponentLocation(), bone(ph, "hand_r"), bone(body, "hand_r"), bone(rec.comp, "hand_r"), body:K2_GetComponentLocation(), pawn:K2_GetActorLocation()
+            arm.trace = arm.trace or {}
+            arm.trace[#arm.trace + 1] = string.format("%.4f %.2f %.2f %.2f %.2f %.2f %.2f | %.2f %.2f %.2f %.2f %.2f %.2f", t, c_.Z, p_.Z, g_.Z, a_.Z, b_.Z, o_.Z, c_.X, p_.X, g_.X, a_.X, b_.X, o_.X)
+        end
+        for _ = 1, 1 do safe(function() pawn:AddMovementInput(pawn:GetActorForwardVector(), math.sin(t * 2) > 0 and 1.0 or -1.0, true) end) end
+    end
+    local moving = t > 6 and t < 14
+    arm_pose(moving and t * 5 or 0, t >= 17 and 90 or 0)
+    if t >= 5 and not arm.s1 then
+        arm.s1 = true; arm_report("gun, palms in")
+        local ph = pawn.PhysicsHandRight
+        log("armtest: grip alpha %.2f, state %s, gun parent %s", ph.GripAlpha, tostring(safe(function() return ph.HandAnimState end)), tostring(safe(function() return arm.gun:K2_GetRootComponent():GetAttachParent():GetFullName() end)))
+        for k, c in pairs({ phys = ph, game = body, avatar = rec.comp }) do
+            log("curl %s: %s %s %s %s %s", k, curl(c, "thumb", "r"), curl(c, "index", "r"), curl(c, "middle", "r"), curl(c, "ring", "r"), curl(c, "pinky", "r"))
+        end
+        for _, f in ipairs({ "thumb", "index", "middle", "ring", "pinky" }) do
+            local g, a = {}, {}
+            for k = 1, 3 do g[k], a[k] = bone(body, f .. "_0" .. k .. "_r"), bone(rec.comp, f .. "_0" .. k .. "_r") end
+            log("curl direction %s: avatar off the game's by %.0f and %.0f deg", f, angle(vsub(g[2], g[1]), vsub(a[2], a[1])), angle(vsub(g[3], g[2]), vsub(a[3], a[2])))
+        end
+        arm_shots("grip", bone(rec.comp, "middle_01_r"), 48)
+    end
+    if t >= 14.5 and not arm.s2 then
+        arm.s2 = true
+        local f = io.open([[C:\dev\itr2-mod\logs\armtrace.txt]], "w")
+        f:write("t ctrl phys game avatar body pawn (Z | X)\n" .. table.concat(arm.trace or {}, "\n")); f:close()
+        for k, s in pairs(arm.stats) do
+            local function sd(a) return math.sqrt(math.max(0, s[a .. "2"] / s.n - (s[a] / s.n) ^ 2)) end
+            log("slip %s hand against the gun over %d samples: mean (%.2f %.2f %.2f), spread (%.2f %.2f %.2f) cm", k, s.n, s.X / s.n, s.Y / s.n, s.Z / s.n, sd("X"), sd("Y"), sd("Z"))
+        end
+    end
+    if t >= 19 and not arm.s3 then
+        arm.s3 = true; arm_report("palms up"); arm_shots("palms", bone(rec.comp, "spine_04"), 110)
+        arm.pose_i = 1; arm.pose_t = t
+    end
+    if arm.pose_i and t > 19.1 then
+        local q = ARM_POSES[arm.pose_i]
+        if q then
+            arm_static(q)
+            if t - arm.pose_t > 2 then
+                arm_report(q[1]); arm_shots(q[1], bone(rec.comp, "spine_04"), 120)
+                arm.pose_i = arm.pose_i + 1; arm.pose_t = t
+            end
+            return
+        end
+        log("armtest cost: %.3f ms per frame over %d frames", 1000 * (M.arm_time or 0) / math.max(1, M.arm_frames or 1), M.arm_frames or 0)
+        log("armtest done"); arm.on = false; arm.done = true
+        console("quit")
+    end
+end
+if cfg.armtest == "1" then
+    -- Once per frame on the game thread; an 8 ms LoopAsync crashed the game (2026-12-13).
+    LoopInGameThreadAfterFrames(1, function()
+        local ok, e = pcall(arm_tick)
+        if not ok and not arm.err then arm.err = true; log("armtest failed: %s", tostring(e)) end
+        return arm.done == true
+    end)
+end
+
+LoopInGameThreadWithDelay(1000, function()
     local t = os.time() - state.t0
     ExecuteInGameThread(function()
         local p = find_pawn()
@@ -794,6 +960,7 @@ LoopAsync(1000, function()
                     pcall(holster_report, "after holster test")
                 end
                 next_shot = os.time()
+                if cfg.armtest == "1" then local ok3, err3 = pcall(arm_start); if not ok3 then log("armtest start failed: %s", tostring(err3)) end end
             end
         elseif state.phase == "run" and cfg.late and not state.late_done and os.time() - state.run_at >= tonumber(cfg.late) then
             state.late_done = true

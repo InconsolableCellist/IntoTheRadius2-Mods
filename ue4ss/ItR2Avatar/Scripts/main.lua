@@ -118,6 +118,12 @@ tpose_rebind = on
 # are already made smaller (0.8) when the avatars are converted.
 scale = 1.0
 
+# Your elbows: natural (they swing out so the wrist stays straight) or game (the game's own, tucked in).
+elbows = natural
+
+# Keep the paw exactly on what it holds while you move (on or off).
+hand_anchor = on
+
 # The avatar's surface: game (the game's skin shader) or own (plain colour, no skin detail).
 material = game
 
@@ -129,7 +135,8 @@ net = on
 log_verbose = off
 ]]
 local S_DEFAULTS = { avatar = "auto", enabled = "on", overlay = "on", first_person_body = "full",
-    hide_head = "on", tpose_rebind = "on", net = "on", log_verbose = "off", scale = "1.0", material = "game" }
+    hide_head = "on", tpose_rebind = "on", net = "on", log_verbose = "off", scale = "1.0", material = "game",
+    elbows = "natural", hand_anchor = "on" }
 
 local function read_file(path)
     local f = io.open(path, "r")
@@ -447,6 +454,7 @@ local function take_off(key, why)
     APPLIED[key] = nil
     if not rec or rec.none then return end
     show(rec, false)
+    if rec.arms_class and valid(rec.body) then safe(function() rec.body:SetOverridePostProcessAnimBP(nil, true) end) end
     for _, c in ipairs({ rec.comp, rec.fp }) do
         if valid(c) then safe(function() c:K2_DestroyComponent(c) end) end
     end
@@ -497,7 +505,7 @@ local function apply(p, is_local, player_name)
         end
         return c
     end
-    local rec = setmetatable({ body = b, comp = make(), preset = choice, shown = false, born = os.clock(), checks = 0 }, { __index = base })
+    local rec = setmetatable({ body = b, comp = make(), preset = choice, scale = scale, shown = false, born = os.clock(), checks = 0 }, { __index = base })
     if is_local then
         -- A mesh that copies another's pose (leader pose) ignores its own hidden bones, so the
         -- head only goes away on a copy that runs the retarget itself.
@@ -507,6 +515,12 @@ local function apply(p, is_local, player_name)
         rec.fp:SetCastShadow(false)
         if S.hide_head ~= "off" then safe(function() rec.fp:HideBoneByName(FName(cfg.head_bone or "Head"), 0) end) end
     end
+    -- The arm pass on the hidden body itself (see "Elbows").
+    local arms = "/Game/Mods/ItR2Avatars/Shared/ABP_BodyArms.ABP_BodyArms"
+    local acls = StaticFindObject(arms .. "_C")
+    if not valid(acls) then get_asset(arms); acls = StaticFindObject(arms .. "_C") end
+    if valid(acls) and safe(function() b:SetOverridePostProcessAnimBP(acls, true); return true end) then rec.arms_class = acls
+    else log("the body's arm pass did not load; only the avatar's own arms are adjusted") end
     -- The game body keeps animating while it is not drawn (the avatar copies its pose).
     b.VisibilityBasedAnimTickOption = 0
     rec.stock = {}
@@ -518,6 +532,116 @@ local function apply(p, is_local, player_name)
     APPLIED[key] = rec
     event("%s (%s) wears %s%s", player_name or "unnamed pawn", is_local and "you" or "other player", choice, src and src ~= "" and (" (" .. src .. ")") or "")
     return rec
+end
+
+---------------------------------------------------------------------------------------------
+-- Elbows. The game's arm solver pins them to the ribs, so a hand held close to the chest
+-- bends hard at the wrist. The avatar's anim blueprint re-bends each arm about the line
+-- from shoulder to hand toward a pole written here every frame: the After the Fall mod's
+-- rule, down, out and a little back, pulled opposite to where the fingers point, so the
+-- forearm comes in behind the hand. The hands do not move.
+---------------------------------------------------------------------------------------------
+local ELBOW = { out = 0.6, back = 0.4, hand = 1.0, rate = 20 }
+local function elbow_side(rec, c, o, ax, sd, dt) -- c: the body or the avatar
+    local function at(bn)
+        local p = c:GetSocketLocation(FName(bn .. sd))
+        local sc = c == rec.body and 1.0 or rec.scale or 1.0
+        local x, y, z = (p.X - o.X) / sc, (p.Y - o.Y) / sc, (p.Z - o.Z) / sc
+        return { x * ax[1].X + y * ax[1].Y + z * ax[1].Z, x * ax[2].X + y * ax[2].Y + z * ax[2].Z, x * ax[3].X + y * ax[3].Y + z * ax[3].Z }
+    end
+    -- In the mesh's own space: +Y is forward, +Z up, the left side is +X.
+    local s, h, m = at("upperarm_"), at("hand_"), at("middle_01_")
+    local f = { m[1] - h[1], m[2] - h[2], m[3] - h[3] }
+    local fl = math.sqrt(f[1] ^ 2 + f[2] ^ 2 + f[3] ^ 2)
+    local n = { h[1] - s[1], h[2] - s[2], h[3] - s[3] }
+    local nl = math.sqrt(n[1] ^ 2 + n[2] ^ 2 + n[3] ^ 2)
+    if fl < 0.1 or nl < 1 then return nil end
+    local side = sd == "l" and 1 or -1
+    local w = { side * ELBOW.out - ELBOW.hand * f[1] / fl, -ELBOW.back - ELBOW.hand * f[2] / fl, -1 - ELBOW.hand * f[3] / fl }
+    local d = (w[1] * n[1] + w[2] * n[2] + w[3] * n[3]) / (nl * nl)
+    for i = 1, 3 do w[i] = w[i] - d * n[i] end
+    local wl = math.sqrt(w[1] ^ 2 + w[2] ^ 2 + w[3] ^ 2)
+    local last = rec["pole_" .. sd]
+    if wl < 0.15 then
+        if not last then return nil end -- the rule points along the arm: keep the last direction
+        w = last
+    else
+        for i = 1, 3 do w[i] = w[i] / wl end
+        if last then
+            local k = 1 - math.exp(-ELBOW.rate * dt)
+            for i = 1, 3 do w[i] = last[i] + (w[i] - last[i]) * k end
+        end
+    end
+    rec["pole_" .. sd] = w
+    return { X = s[1] + n[1] / 2 + w[1] * 60, Y = s[2] + n[2] / 2 + w[2] * 60, Z = s[3] + n[3] / 2 + w[3] * 60 }
+end
+
+-- The hand on the gun. A gripped item hangs on a physics hand (PhysicsHandLeft/Right) that
+-- the hidden body, and so the avatar, only follows: while you walk the body's hand trails it
+-- by about a frame of movement (1.3 cm at 2.7 m/s, measured 2026-12-13), and the paw swims
+-- on the grip. Returns the offset, in the mesh's space, that puts the avatar's hand on it.
+local HAND_OFFSET_MAX = 8 -- cm; further off, the arm cannot follow (a hand stuck behind a wall)
+local function hand_offset(rec, c, ax, sd, who)
+    local ph = rec.pawn[sd == "l" and "PhysicsHandLeft" or "PhysicsHandRight"]
+    if not valid(ph) then return nil end
+    local bn = FName("hand_" .. sd)
+    local p, q = ph:GetSocketLocation(bn), c:GetSocketLocation(bn)
+    local sc = who == "" and rec.scale or 1.0
+    local x, y, z = (p.X - q.X) / sc, (p.Y - q.Y) / sc, (p.Z - q.Z) / sc
+    local was = rec["offset_" .. who .. sd] or { X = 0, Y = 0, Z = 0 } -- already in q
+    local o = { X = x * ax[1].X + y * ax[1].Y + z * ax[1].Z + was.X, Y = x * ax[2].X + y * ax[2].Y + z * ax[2].Z + was.Y,
+        Z = x * ax[3].X + y * ax[3].Y + z * ax[3].Z + was.Z }
+    local len = math.sqrt(o.X ^ 2 + o.Y ^ 2 + o.Z ^ 2)
+    if len ~= len then o = { X = 0, Y = 0, Z = 0 }
+    elseif len > HAND_OFFSET_MAX then
+        -- Let go gradually: full at the limit, nothing at twice the limit.
+        local k = math.max(0, 2 - len / HAND_OFFSET_MAX) * HAND_OFFSET_MAX / len
+        o = { X = o.X * k, Y = o.Y * k, Z = o.Z * k }
+    end
+    rec["offset_" .. who .. sd] = o
+    return o
+end
+
+local elbow_last = os.clock()
+local function arms()
+    local now = os.clock()
+    local dt = math.max(0.001, math.min(0.1, now - elbow_last)); elbow_last = now
+    local natural, anchor = S.elbows ~= "game", S.hand_anchor ~= "off"
+    local zero = { X = 0, Y = 0, Z = 0 }
+    for _, rec in pairs(APPLIED) do
+        if not rec.none and rec.shown and valid(rec.comp) and valid(rec.body) then
+            local c = rec.comp
+            local o, ax = c:K2_GetComponentLocation(), { c:GetForwardVector(), c:GetRightVector(), c:GetUpVector() }
+            -- The hidden body first: the avatar copies it, and the knife, pouch and arm patch hang on it.
+            local pp = rec.arms_class and rec.body.PostProcessAnimInstance
+            pp = pp and valid(pp) and pp or nil
+            local from = pp and rec.body or c
+            local l = natural and elbow_side(rec, from, o, ax, "l", dt) or nil
+            local r = natural and elbow_side(rec, from, o, ax, "r", dt) or nil
+            if pp then
+                pp.HandOffsetL = anchor and hand_offset(rec, rec.body, ax, "l", "body_") or zero
+                pp.HandOffsetR = anchor and hand_offset(rec, rec.body, ax, "r", "body_") or zero
+                if l then pp.ElbowPoleL = l end
+                if r then pp.ElbowPoleR = r end
+                pp.ElbowAlphaL = l and 1.0 or 0.0
+                pp.ElbowAlphaR = r and 1.0 or 0.0
+            end
+            local hl = anchor and hand_offset(rec, c, ax, "l", "") or zero
+            local hr = anchor and hand_offset(rec, c, ax, "r", "") or zero
+            for _, t in ipairs({ c, rec.fp }) do
+                local inst = valid(t) and t:GetAnimInstance() or nil
+                if valid(inst) then
+                    inst.HandOffsetL = hl; inst.HandOffsetR = hr
+                    if not pp then
+                        if l then inst.ElbowPoleL = l end
+                        if r then inst.ElbowPoleR = r end
+                    end
+                    inst.ElbowAlphaL = (l and not pp) and 1.0 or 0.0
+                    inst.ElbowAlphaR = (r and not pp) and 1.0 or 0.0
+                end
+            end
+        end
+    end
 end
 
 -- The avatar is shown once its anim instance runs and its pelvis follows the body's
@@ -1094,26 +1218,35 @@ M.rebuild_local = rebuild_local
 M.style_panel = style_panel
 
 local tick = 0
-LoopAsync(250, function()
+-- On the game thread: LoopAsync runs its callback on UE4SS's own thread, and two threads in
+-- one Lua state crashed the game in test runs.
+LoopInGameThreadWithDelay(250, function()
     tick = tick + 1
     local now = tick * 0.25
-    ExecuteInGameThread(function()
-        local ok, err = pcall(function()
-            if tick % 8 == 0 then watch_pawns() end
-            guard()
-            if rebuild_at and os.clock() >= rebuild_at then rebuild_at = nil; watch_pawns() end
-            if tick % 8 == 4 then poll_files() end
-            watch_tpose(now, local_rec())
-            if tick % 4 == 2 then local ok2, e2 = pcall(net_tick); if not ok2 then log("Net sync: tick error: %s", tostring(e2)) end end
-            if tick % 4 == 0 then panel_update() end
-            if tick % 20 == 0 then write_status() end
-        end)
-        if not ok then
-            M.errors = (M.errors or 0) + 1
-            if M.errors <= 5 then log("loop error: %s", tostring(err)) end
-        end
+    local ok, err = pcall(function()
+        if tick % 8 == 0 then watch_pawns() end
+        guard()
+        if rebuild_at and os.clock() >= rebuild_at then rebuild_at = nil; watch_pawns() end
+        if tick % 8 == 4 then poll_files() end
+        watch_tpose(now, local_rec())
+        if tick % 4 == 2 then local ok2, e2 = pcall(net_tick); if not ok2 then log("Net sync: tick error: %s", tostring(e2)) end end
+        if tick % 4 == 0 then panel_update() end
+        if tick % 20 == 0 then write_status() end
     end)
-    return false
+    if not ok then
+        M.errors = (M.errors or 0) + 1
+        if M.errors <= 5 then log("loop error: %s", tostring(err)) end
+    end
+end)
+
+LoopInGameThreadAfterFrames(1, function()
+    local t0 = HARNESS and os.clock()
+    local ok, err = pcall(arms)
+    if t0 then M.arm_time = (M.arm_time or 0) + os.clock() - t0; M.arm_frames = (M.arm_frames or 0) + 1 end
+    if not ok then
+        M.arm_errors = (M.arm_errors or 0) + 1
+        if M.arm_errors <= 3 then log("arms: %s", tostring(err)) end
+    end
 end)
 
 if HARNESS then
