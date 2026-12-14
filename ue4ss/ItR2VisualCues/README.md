@@ -1,6 +1,7 @@
 # VisualCues for Into the Radius 2
 
-Version 0.1.0. **Not yet run in the game.** Tested offline only (see the end).
+Version 0.1.0. Run in the game without a headset; not yet tried in VR or with a second
+player (see the end).
 
 For Deaf and hard-of-hearing players. It shows, quietly and at the edge of your view, what a
 hearing player would hear: an enemy walking or shooting behind you, an anomaly humming beside
@@ -37,11 +38,10 @@ Double-click the **left thumbstick**. Every other player with the mod sees where
   cues still work.
 - Players without the mod are sent nothing and see nothing. A host without it may get a
   harmless line about an unknown camera style in its log.
-- **The game uses the stick clicks too.** It binds actions such as run and crouch, and which
-  click does what depends on your control settings. The mod cannot and does not stop that: a
-  double click also does whatever the game does with two clicks. `status.md` lists the game's
-  bindings once the mod has read them. If it bothers you, set `call_thumbstick = right` or
-  `call_press = hold`.
+- **The game uses the stick clicks too.** With right-handed Touch controllers the left click
+  toggles running and the right click opens the in-game menu; on the Index the right one jumps. The mod cannot and does not stop that: a
+  double click on the left stick toggles running twice, which leaves it as it was. `status.md` lists the game's
+  bindings once the mod has read them. `call_press = hold` is the other choice.
 
 ## Install
 
@@ -87,3 +87,9 @@ panel shows words ("behind-left"); if no panel can be made, the desktop panel sa
 From the repository's root: `lua tools/visualcues_test.lua` (Lua 5.4). It checks the logic and
 runs the whole mod against a stand-in for the game, alone and as four networked PCs. That
 proves the code's decisions, not that the game behaves like the stand-in.
+
+In the game (2026-12-14, flat window, Forest zone, with and without ItR2Avatar): arcs came from
+real fragments and creeps (steps, running, voices, attacks, idle sound); a mimic's shots were
+recognised, though it stood in view, where no arc belongs. 24 level changes without an error. The
+Lua takes about 0.1 ms a frame, and 0.7 ms ten times a second (5 to 10 ms at worst). Not seen yet: the headset
+picture, a call between two PCs, the boss, anomalies, mission items, a real tide.

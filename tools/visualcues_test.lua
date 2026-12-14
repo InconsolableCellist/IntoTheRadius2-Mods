@@ -222,10 +222,15 @@ local function obj(class, fields)
     return u
 end
 local function fname(text) return { ToString = function() return text end, name = text } end
+local CLASSES = {}
 local COMMON = {
     IsValid = function(u) return OBJ[u].live end,
     GetAddress = function(u) return OBJ[u].addr end,
-    GetClass = function(u) return obj("Class", { GetFName = function() return fname(OBJ[u].class) end }) end,
+    GetClass = function(u)
+        local c = OBJ[u].class
+        CLASSES[c] = CLASSES[c] or obj("Class", { GetFName = function() return fname(c) end })
+        return CLASSES[c]
+    end,
     GetFName = function(u) return fname(OBJ[u].f.name or OBJ[u].class) end,
     GetFullName = function(u) return OBJ[u].class .. " " .. OBJ[u].addr end,
 }
@@ -523,6 +528,7 @@ no_errors(w, "no errors around a destroyed enemy")
 local hum = audio("Audio"); hum.on = true
 local anomaly = enemy("BP_Anomaly_Statica_C", 0, 8); anomaly.comps = { hum.obj }
 w.anomalies = { anomaly.obj }
+run({ w }, 40) -- a new anomaly is found within half a minute
 run({ w }, 4)
 check("an anomaly humming beside you gives an arc", w.has("cue anomaly: BP_Anomaly_Statica_C, 8%.%d m, right"), 1)
 run({ w }, 20)
@@ -633,7 +639,7 @@ check("no control file: no harness", x.has("harness"), 0)
 x = dev("script = 1\nreport = 5\nspawn = nosuch\nsettle = 2\n")
 run({ x }, 35)
 check("harness: test arc, fake call and call are run", x.has("harness: step test arc") + x.has("harness: step fake call") + x.has("harness: step send a call"), 3)
-check("harness: the cost is logged", x.has("harness: cost: ") >= 5 and x.has("harness: cost: .*frame %d") >= 5, true)
+check("harness: the cost is logged", x.has("harness: cost .*frame %d") >= 5, true)
 check("harness: the HUD was drawn", x.has("HUD drawn"), 1)
 check("harness: no error of its own", x.has("harness: error"), 0)
 -- (the pictures and the spawn need the real engine: the stand-in has neither)

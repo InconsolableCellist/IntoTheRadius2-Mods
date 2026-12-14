@@ -145,7 +145,9 @@ local function local_pc()
     end
     local pc = lp and lp.PlayerController or nil
     if not valid(pc) then pc = nil end
-    local key = pc and addr(pc) or nil
+    -- By name as well: the next level's controller can land on the very same address (seen in
+    -- the Forest run).
+    local key = pc and addr(pc) .. pc:GetFullName() or nil
     if key ~= pc_key then
         pc_key = key
         for _, fn in ipairs(on_new_level) do fn() end
@@ -542,7 +544,7 @@ end
 ---------------------------------------------------------------------------------------------
 -- status.md, every five seconds
 ---------------------------------------------------------------------------------------------
-M.perf = { frame = { n = 0, t = 0 }, poll = { n = 0, t = 0 } }
+M.perf = {} -- by step: how often, seconds in all, the longest
 local errors = {}
 local function write_status()
     local out = { "# " .. NAME .. " status, " .. os.date("%Y-%m-%d %H:%M:%S"), "", "```", table.concat(panel_lines(), "\n"), "```", "" }
@@ -555,7 +557,7 @@ local function write_status()
     add("HUD: %s; updates %d, redraws %d", H.state, H.draws, H.redraws)
     add("%s", W.hook_line())
     add("net: %s; sent %d, received %d, errors %d", NET.line(), NET.tx, NET.rx, NET.errors)
-    for name, p in pairs(M.perf) do if p.n > 0 then add("Lua time per %s: %.3f ms on average over %d", name, 1000 * p.t / p.n, p.n) end end
+    for name, p in pairs(M.perf) do if p.n > 0 then add("Lua time, %s: %.3f ms on average, %.0f at most, over %d", name, 1000 * p.t / p.n, 1000 * p.max, p.n) end end
     for where, e in pairs(errors) do add("ERRORS in %s: %d, last: %s", where, e.n, e.last) end
     for _, c in ipairs(clash or { "the game's use of the stick clicks: not read yet" }) do add("%s", c) end
     out[#out + 1] = "\n## Signals seen\n"
@@ -574,11 +576,15 @@ M.write_status = write_status
 ---------------------------------------------------------------------------------------------
 -- The loops
 ---------------------------------------------------------------------------------------------
-local function run(where, fn)
+local UNTIMED = { enemy = true, world = true } -- one of many; their loops are timed
+local function run(where, fn, ...)
     local t0 = os.clock()
-    local ok, err = pcall(fn)
-    local p = M.perf[where]
-    if p then p.n, p.t = p.n + 1, p.t + os.clock() - t0 end
+    local ok, err = pcall(fn, ...)
+    if not UNTIMED[where] then
+        local p, t = M.perf[where] or { n = 0, t = 0, max = 0 }, os.clock() - t0
+        M.perf[where] = p
+        p.n, p.t, p.max = p.n + 1, p.t + t, math.max(p.max, t)
+    end
     if not ok then
         local e = errors[where] or { n = 0 }
         errors[where] = e
@@ -586,6 +592,8 @@ local function run(where, fn)
         if e.n <= 5 then log("error in %s: %s", where, e.last) end
     end
 end
+
+M.run = run
 
 -- Every frame: the stick, and the HUD thirty times a second while something shows.
 local drawn_at = -1
@@ -629,16 +637,16 @@ local function poll()
     local now = os.clock()
     if tick % 50 == 3 then run("hooks", W.hook_up) end
     if tick % 100 == 13 then run("mappings", read_mappings) end
-    if tick % (10 * slow) == 1 and (S.noise or S.boss) then W.refresh_enemies() end
+    if tick % (10 * slow) == 1 and (S.noise or S.boss) then run("find enemies", W.refresh_enemies) end
     if tick % (10 * slow) == 2 then refresh_players() end
-    if tick % (30 * slow) == 7 and (S.anomalies or S.mission_items) then W.refresh_world() end
+    if tick % (10 * slow) == 7 and (S.anomalies or S.mission_items) then run("find anomalies and items", W.refresh_world) end
     if tick % 2 == 0 then place_players() end
     if tick % (10 * slow) == 9 then run("tide", tide_tick) end
     W.drain(now, head)
     if S.noise or S.boss then
-        for _, e in pairs(W.enemies) do if (e.seq + tick) % 2 == 0 then run("enemy", function() W.poll_enemy(e, now, head) end) end end
+        run("enemies", W.poll_enemies, now, head)
     end
-    if tick % 5 == 0 then for _, w in pairs(W.worlds) do run("world", function() W.poll_world(w, now, head) end) end end
+    run("anomalies and items", W.poll_worlds, now, head)
     for _, c in pairs(points.list) do -- a caller moves
         if c.call then for _, p in ipairs(players) do if p.pid == c.id and p.pos then c.pos = p.pos end end end
     end

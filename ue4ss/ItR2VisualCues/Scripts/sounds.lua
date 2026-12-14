@@ -1,7 +1,8 @@
 -- ItR2 VisualCues, what can be heard: reads the game's own sound state and tells the logic
 -- which enemy, anomaly or item made a sound. Nothing here changes the game.
 --
--- Every signal was found in the class dumps and none has been seen in a running game yet.
+-- Every signal was found in the class dumps. Seen in test runs in the Forest (2026-12-14):
+-- voice, gunfire (event, clip and gun component), steps, idle, creep, attack, attached.
 -- "Both" means it should work on the host and on a client, because each PC plays the sounds
 -- itself; the AI controllers and their states exist only on the host and are not used.
 --   footsteps  the enemy's place changes (both)
@@ -22,13 +23,15 @@ return function(M)
     local L, safe, valid, addr = M.L, M.safe, M.valid, M.addr
     local W = { enemies = {}, worlds = {}, players = {}, signals = {}, queue = {}, count = 0 }
     local CM = 100
-    function W.forget() W.enemies, W.worlds, W.players, W.queue, W.alarm_since = {}, {}, {}, {}, nil end
+    function W.forget() W.enemies, W.worlds, W.players, W.queue, W.alarm_since, W.turn, W.listed = {}, {}, {}, {}, nil, 0, nil end
 
     local function pos_of(o, comp)
         local p = comp and o:K2_GetComponentLocation() or o:K2_GetActorLocation()
         return { x = p.X / CM, y = p.Y / CM, z = p.Z / CM }
     end
     W.pos_of = pos_of
+    -- Still the object it was: freed memory gets a new owner that passes IsValid() too.
+    local function same(o) return valid(o.actor) and addr(o.actor:GetClass()) == o.cls end
     local function playing(c) return valid(c) and c:IsPlaying() == true end
     local function dist(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2) end
 
@@ -73,7 +76,7 @@ return function(M)
                 if not e or not valid(e.actor) then
                     local name = a:GetClass():GetFName():ToString()
                     W.count = W.count + 1
-                    W.enemies[key] = { actor = a, key = key, seq = W.count, name = name, kind = kind_of(name), move = {}, voice = {}, gun = {}, idle = {}, extra = {}, born = M.clock() }
+                    W.enemies[key] = { actor = a, key = key, seq = W.count, cls = addr(a:GetClass()), name = name, kind = kind_of(name), move = {}, voice = {}, gun = {}, idle = {}, extra = {}, born = M.clock() }
                     signal("enemy of class " .. name)
                 end
             end
@@ -94,22 +97,32 @@ return function(M)
         "BP_MissionItem_PortalProbe_Prototype", "BP_MissionItem_RatCase" }) do
         WORLD_CLASSES[#WORLD_CLASSES + 1] = { class = ITEMS .. n .. "." .. n .. "_C", label = "ITEM", kind = "item" }
     end
+    -- One class at a time, once a second. A zone has about a thousand anomalies and listing
+    -- them takes 5 to 10 ms, a frame in VR, so that is done twice a minute.
     function W.refresh_world()
-        local seen, cfg = {}, M.S()
-        for _, c in ipairs(WORLD_CLASSES) do
-            if (c.kind == "anomaly" and cfg.anomalies) or (c.kind == "item" and cfg.mission_items) then
-                for _, a in ipairs(M.actors(c.class)) do
-                    local key = addr(a)
-                    seen[key] = true
-                    if not W.worlds[key] then W.worlds[key] = { actor = a, key = key, label = c.label, kind = c.kind, name = a:GetClass():GetFName():ToString() } end
+        local cfg = M.S()
+        local turn = (W.turn or 0) % #WORLD_CLASSES + 1
+        W.turn = turn
+        local c, seen = WORLD_CLASSES[turn], {}
+        if c.kind == "anomaly" then
+            if W.listed and M.clock() - W.listed < 30 then return end
+            W.listed = M.clock()
+        end
+        if (c.kind == "anomaly" and cfg.anomalies) or (c.kind == "item" and cfg.mission_items) then
+            for _, a in ipairs(M.actors(c.class)) do
+                local key = addr(a)
+                seen[key] = true
+                if not W.worlds[key] then
+                    W.count = W.count + 1
+                    W.worlds[key] = { actor = a, key = key, seq = W.count, class = turn, cls = addr(a:GetClass()), label = c.label, kind = c.kind, name = a:GetClass():GetFName():ToString() }
                 end
             end
         end
-        for key in pairs(W.worlds) do if not seen[key] then W.worlds[key] = nil end end
+        for key, w in pairs(W.worlds) do if w.class == turn and not seen[key] then W.worlds[key] = nil end end
     end
 
     ---------------------------------------------------------------------------------------
-    -- Enemies: called five times a second for each one.
+    -- Enemies: called five times a second for each one in range.
     ---------------------------------------------------------------------------------------
     local LOOPS = { AudioCreep = true, Audio_Idle = true, AudioMovement = true } -- read by name below
     local function heard(e, kind, range, detail)
@@ -150,13 +163,33 @@ return function(M)
         if (on or e.gun.firing or now - (e.gun.shot or -10) < 0.6) and cfg.gunfire and d <= cfg.gunfire_range_meters then heard(e, "gunfire", cfg.gunfire_range_meters) end
     end
 
+    -- What is far away is looked at again only when it could have come near: at `speed` m/s,
+    -- and after `most` seconds at the latest. (Looking at everything every time took 2 ms.)
+    local function later(now, d, range, speed, most) return now + math.max(0.15, math.min(most, (d - range) / speed)) end
+    function W.poll_enemies(now, head)
+        for _, e in pairs(W.enemies) do
+            if now >= (e.next or 0) then
+                e.next = now + 0.15 -- every other poll
+                M.run("enemy", W.poll_enemy, e, now, head)
+            end
+        end
+    end
+    function W.poll_worlds(now, head)
+        for _, w in pairs(W.worlds) do
+            if now >= (w.next or 0) then
+                w.next = now + 0.45
+                M.run("world", W.poll_world, w, now, head)
+            end
+        end
+    end
+
     function W.poll_enemy(e, now, head)
         local cfg, a = M.S(), e.actor
-        if not valid(a) then W.enemies[e.key] = nil; return end
+        if not same(e) then W.enemies[e.key] = nil; return end
         e.pos = pos_of(a)
         local d = dist(e.pos, head)
         local far = math.max(cfg.noise_range_meters, cfg.gunfire and e.kind == "mimic" and cfg.gunfire_range_meters or 0, e.kind == "boss" and cfg.boss_range_meters or 0)
-        if d > far then e.move.at, e.gun.ammo = nil, nil; return end
+        if d > far then e.move.at, e.gun.ammo, e.next = nil, nil, later(now, d, far, 20, 2); return end
         if a.bHidden == true then return end
         if e.kind == "mimic" then gunfire(e, now, d) end
         if e.kind == "boss" then
@@ -215,15 +248,15 @@ return function(M)
     end
 
     ---------------------------------------------------------------------------------------
-    -- Anomalies and mission items, twice a second.
+    -- Anomalies and mission items in range, twice a second.
     ---------------------------------------------------------------------------------------
     function W.poll_world(w, now, head)
         local a, cfg = w.actor, M.S()
-        if not valid(a) then W.worlds[w.key] = nil; return end
+        if not same(w) then W.worlds[w.key] = nil; return end
         w.pos = pos_of(a)
         local limit = w.kind == "anomaly" and cfg.anomaly_range_meters or cfg.mission_item_range_meters
         local d = dist(w.pos, head)
-        if d > limit then return end
+        if d > limit then w.next = later(now, d, limit, 10, 4) + (w.seq % 10) * 0.05; return end
         if w.kind == "item" then
             -- One somebody carries is not a thing to find.
             if valid(safe(function() return a:GetAttachParentActor() end)) then return end

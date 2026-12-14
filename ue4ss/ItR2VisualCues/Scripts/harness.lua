@@ -9,6 +9,11 @@
 --   script = 1             once in a level: test arc, fake call, a call, a picture of the HUD
 --   spawn = mimic          or fragment, creep: one enemy 10 m behind you, walked toward you,
 --                          then made to shoot (mimic). Host or single player only.
+--   zone = Forest          first go to this zone with the game's own test panel (Forest,
+--                          Peninsula, Town, Hub); the script and the rest run there
+--   near = 12              then, every 20 s, stand this many metres from the nearest enemy
+--   near_kind = mimic      only that kind; shoot = 1 makes the nearest mimic fire
+--   panel_spawn = <row>    spawn this row of the test panel's enemy list instead
 --   report = 5             seconds between reports (0 = none)
 --   cycles = 5             level changes: from the save to the main menu and back, this often
 --   quit_after = 180       quit the game after this many seconds
@@ -55,16 +60,19 @@ local function enemy_report()
             tostring(e.gun.ammo), #parts > 0 and table.concat(parts, "; ") or "no audio components")
     end
 end
-local last = { frame = { n = 0, t = 0 }, poll = { n = 0, t = 0 } }
+local last = {}
 local function cost_report()
     local out = {}
     for name, p in pairs(M.perf) do
-        local l = last[name]
+        local l = last[name] or { n = 0, t = 0 }
+        last[name] = l
         local n = p.n - l.n
-        if n > 0 then out[#out + 1] = string.format("%s %.3f ms average over %d", name, 1000 * (p.t - l.t) / n, n) end
+        if n > 0 then out[#out + 1] = string.format("%s %.2f/%.0f ms x%d", name, 1000 * (p.t - l.t) / n, 1000 * p.max, n) end
+        p.max = 0
         l.n, l.t = p.n, p.t
     end
-    log("cost: %s; HUD %s, updates %d, redraws %d", table.concat(out, ", "), H.visible and "showing" or "hidden", H.draws, H.redraws)
+    table.sort(out)
+    log("cost (average/longest): %s; HUD %s, updates %d, redraws %d", table.concat(out, ", "), H.visible and "showing" or "hidden", H.draws, H.redraws)
 end
 
 -- The game's own view, with the HUD in it, as the engine's screenshot command saves it.
@@ -107,6 +115,54 @@ local function walk()
     if head then safe(function() spawned:AddMovementInput({ X = head.flat.x, Y = head.flat.y, Z = 0 }, 1.0, true) end) end
 end
 
+-- The game's own test panel: its zone buttons and its enemy list.
+local function panel()
+    local path = "/Game/ITR2/BPs/UI/IngameMenu/OldIngameMenu/WBP_CheatPanel.WBP_CheatPanel_C"
+    local o = FindFirstOf("WBP_CheatPanel_C")
+    if valid(o) then return o end
+    local cls = StaticFindObject(cfg.panel_path or path)
+    if not valid(cls) then M.get_asset(((cfg.panel_path or path):gsub("_C$", ""))); cls = StaticFindObject(cfg.panel_path or path) end
+    local pc = M.local_pc()
+    local w = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary"):Create(pc, cls, pc)
+    w:AddToViewport(1); w:SetVisibility(1)
+    for _, box in ipairs({ "ComboBoxString_SpawnEnemy", "ComboBoxString_Levels" }) do
+        local names = {}
+        safe(function() for i = 0, w[box]:GetOptionCount() - 1 do names[#names + 1] = w[box]:GetOptionAtIndex(i):ToString() end end)
+        log("%s: %s", box, table.concat(names, ", "))
+    end
+    return w
+end
+local function travel()
+    local w = panel()
+    for _, n in ipairs({ "82", "83", "84", "36" }) do
+        local f = "BndEvt__WBP_CheatPanel_Button_" .. cfg.zone .. "_K2Node_ComponentBoundEvent_" .. n .. "_OnButtonClickedEvent__DelegateSignature"
+        if valid(StaticFindObject(w:GetClass():GetFullName():match(" (.+)$") .. ":" .. f)) then w[f](w); log("travel to %s", cfg.zone); return end
+    end
+    log("travel: no button for %s", cfg.zone)
+end
+local function go_near()
+    local head, pawn = M.head(), M.pawn()
+    if not head or not valid(pawn) then return end
+    local best, dist = nil, 1e9
+    for _, e in pairs(W.enemies) do
+        if valid(e.actor) and e.pos and (not cfg.near_kind or e.kind == cfg.near_kind) then local _, _, d = M.L.bearing(head, e.pos); if d < dist then best, dist = e, d end end
+    end
+    if not best then log("near: no enemy known"); return end
+    local gap = tonumber(cfg.near)
+    if dist < gap * 2 then log("near: %s already %.0f m away", best.name, dist); return end
+    local q = best.pos
+    log("near: to %s, %.0f m away: %s", best.name, dist, tostring(safe(function() return pawn:K2_TeleportTo({ X = (q.x + gap) * 100, Y = q.y * 100, Z = q.z * 100 + 100 }, { Pitch = 0, Yaw = 0, Roll = 0 }) end)))
+end
+
+-- hooks = off: none of the sound hooks (to compare the frame rate with and without them).
+if cfg.hooks == "off" then W.hook_up = function() end end
+-- count = 1: how many of these exist, with each report (a slow search).
+local function count_report()
+    local out = {}
+    for _, c in ipairs({ "Actor", "AudioComponent", "UserWidget", "WidgetComponent", "MaterialInstanceDynamic", "NiagaraComponent", "SceneCaptureComponent2D", "StaticMeshComponent" }) do out[#out + 1] = c .. " " .. #(FindAllOf(c) or {}) end
+    local cam_ = valid(M.pawn()) and M.pawn():K2_GetActorLocation()
+    log("count: %s; pawn z %.0f, head z %.1f", table.concat(out, ", "), cam_ and cam_.Z or 0, M.head() and M.head().z or 0)
+end
 local plan = {}
 local function at(t, what, fn) plan[#plan + 1] = { t = t, what = what, fn = fn } end
 if cfg.script == "1" then
@@ -117,8 +173,25 @@ if cfg.script == "1" then
     at(22, "send a call", M.keys[2])
     at(23, "picture of the line", function() picture("line") end)
 end
+if cfg.mod == "off" then at(0, "mod off", function() M.S().enabled = false end) end
+if cfg.near then for i = 0, 20 do at(10 + 20 * i, "near", go_near) end end
+-- shoot = 1: the nearest mimic fires for two seconds, now and then, with a picture.
+if cfg.shoot then
+    for i = 0, 5 do
+        local who
+        at(16 + 20 * i, "shoot", function()
+            local d = 1e9
+            for _, e in pairs(W.enemies) do
+                if e.kind == "mimic" and valid(e.actor) and e.pos then local _, _, k = M.L.bearing(M.head(), e.pos); if k < d then who, d = e.actor, k end end
+            end
+            if who then who:StartFire(false); log("the mimic %.0f m away shoots", d) end
+        end)
+        at(17 + 20 * i, "picture", function() picture("gunfire" .. i) end)
+        at(18 + 20 * i, "stop", function() if valid(who) then who:StopFire() end end)
+    end
+end
+if cfg.panel_spawn then at(6, "panel spawn", function() panel():SpawnEnemiesByString(cfg.panel_spawn) end) end
 if cfg.spawn then
-    if cfg.mod == "off" then at(4, "mod off", function() M.S().enabled = false end) end
     at(tonumber(cfg.spawn_at or "28"), "spawn", spawn)
     if cfg.spawn == "mimic" then
         at(45, "shoot", function() spawned:StartFire(false) end)
@@ -127,9 +200,12 @@ if cfg.spawn then
     end
 end
 
+table.sort(plan, function(a, b) return a.t < b.t end)
 local pawn_at, cam = nil, nil
 local cycle, WAIT = 0, tonumber(cfg.settle or "20") or 20
+local arrived = cfg.zone == nil
 local level_at, reported, continued, quitting = nil, 0, false, false
+M.on_new_level(function() level_at, pawn_at, cam, spawned = nil, nil, nil, nil end)
 LoopInGameThreadWithDelay(500, function()
     local ok, err = pcall(function()
         local now = os.clock()
@@ -145,7 +221,8 @@ LoopInGameThreadWithDelay(500, function()
         if in_level and not level_at then
             -- (The level's own "all steps ready" never came true in the first run.)
             pawn_at = pawn_at or now
-            if now - pawn_at > WAIT then level_at = now; log("in a level") end
+            if now - pawn_at > WAIT then level_at = now; log("in a level: %s", p:GetFullName()) end
+            if level_at and not arrived then arrived = true; level_at, pawn_at = nil, now + 1e6; travel() end
         end
         if in_level and cfg.close_menu == "1" then
             local ims = FindFirstOf("RadiusIngameMenuSubsystem")
@@ -170,7 +247,7 @@ LoopInGameThreadWithDelay(500, function()
                 local ok2, e2 = pcall(step.fn)
                 if not ok2 then log("step %s FAILED: %s", step.what, tostring(e2)) end
             end
-            if level_at and REPORT > 0 and now - reported >= REPORT then reported = now; cost_report(); enemy_report() end
+            if level_at and REPORT > 0 and now - reported >= REPORT then reported = now; cost_report(); if cfg.count then count_report() end; if cfg.enemies ~= "off" then enemy_report() end end
         end
         if level_at and cfg.cycles and now - level_at >= (tonumber(cfg.stay) or 4) then
             cycle = cycle + 1
