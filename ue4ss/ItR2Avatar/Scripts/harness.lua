@@ -89,7 +89,7 @@ local function capture(filename, loc, yaw, pitch, only_actor)
     if only_actor then
         safe(function() cc:ClearShowOnlyComponents() end)
         safe(function() cc:ShowOnlyActorComponents(only_actor, true) end)
-        if SHOW_ALSO and valid(SHOW_ALSO) then safe(function() cc:ShowOnlyActorComponents(SHOW_ALSO, true) end) end
+        for _, a in ipairs(SHOW_ALSO or {}) do if valid(a) then safe(function() cc:ShowOnlyActorComponents(a, true) end) end end
         cc.PrimitiveRenderMode = 2 -- PRM_UseShowOnlyList
     else
         cc.PrimitiveRenderMode = 0 -- PRM_LegacySceneCapture
@@ -731,6 +731,22 @@ local function arm_shots(tag, focus, dist)
     end
     if valid(rec.fp) then rec.fp:SetVisibility(true, false) end
 end
+-- How far what hangs on the hidden arms sits from the avatar's arm bones (distance to the bone's line).
+local function arm_hung(tag)
+    local rec = APPLIED[pawn:GetFullName()]
+    local function off(c, m, a, b)
+        local p, q, r = c:K2_GetComponentLocation(), bone(m, a), bone(m, b)
+        local u, v = vsub(r, q), vsub(p, q); local k = vdot(v, u) / vdot(u, u)
+        return vlen({ X = v.X - k * u.X, Y = v.Y - k * u.Y, Z = v.Z - k * u.Z })
+    end
+    for so, c in pairs(arm.hung or {}) do
+        local sd = so:sub(-1)
+        log("hung %s %s: %.1f cm off the game's forearm, %.1f cm off the avatar's; elbows %.1f cm apart", tag, so, off(c, body, "lowerarm_" .. sd, "hand_" .. sd),
+            off(c, rec.comp, "lowerarm_" .. sd, "hand_" .. sd), vlen(vsub(bone(body, "lowerarm_" .. sd), bone(rec.comp, "lowerarm_" .. sd))))
+    end
+    local st = comp_named(pawn, "Stripe_R")
+    if valid(st) then log("hung %s patch: %.1f cm off the avatar's upper arm, on %s", tag, off(st, rec.comp, "upperarm_r", "lowerarm_r"), st:GetAttachSocketName():ToString()) end
+end
 local function arm_start()
     local ph = pawn.PhysicsHandRight
     log("armtest: physics hand %s parent %s", ph:GetFullName(), tostring(safe(function() return ph:GetAttachParent():GetFullName() end)))
@@ -740,7 +756,7 @@ local function arm_start()
         local n = safe(function() return a:GetFullName() end) or ""
         if l then local d = vlen(vsub(l, pl)); if d < gd then gun, gd = a, d end end
     end
-    arm.gun = gun; SHOW_ALSO = gun
+    arm.gun = gun; SHOW_ALSO = { gun }; arm.hung = {}
     if valid(gun) then
         log("armtest: ForceGrab %s", tostring(safe(function() pawn.PlayerGrip:ForceGrab(1, gun); return true end)))
     end
@@ -750,6 +766,7 @@ local function arm_start()
             local rl, so = c.RelativeLocation, c:GetAttachSocketName():ToString()
             log("armtest child: %s (%s) of %s on %s, parent bone %s, rel (%.1f %.1f %.1f)", c:GetFName():ToString(), c:GetClass():GetFName():ToString(), safe(function() return c:GetOwner():GetFName():ToString() end) or "?",
                 so, safe(function() return body:GetSocketBoneName(FName(so)):ToString() end) or "?", rl.X, rl.Y, rl.Z)
+            if so:find("^lowerarm") then SHOW_ALSO[#SHOW_ALSO + 1] = c:GetOwner(); arm.hung[so:sub(1, 10)] = c end
         end
     end
     arm.t0 = os.clock(); arm.on = true; arm.stats = {}
@@ -803,7 +820,7 @@ local function arm_tick()
         end
     end
     if t >= 19 and not arm.s3 then
-        arm.s3 = true; arm_report("palms up"); arm_shots("palms", bone(rec.comp, "spine_04"), 110)
+        arm.s3 = true; arm_report("palms up"); arm_hung("palms up"); arm_shots("palms", bone(rec.comp, "spine_04"), 110)
         arm.pose_i = 1; arm.pose_t = t
     end
     if arm.pose_i and t > 19.1 then
@@ -811,7 +828,7 @@ local function arm_tick()
         if q then
             arm_static(q)
             if t - arm.pose_t > 2 then
-                arm_report(q[1]); arm_shots(q[1], bone(rec.comp, "spine_04"), 120)
+                arm_report(q[1]); arm_hung(q[1]); arm_shots(q[1], bone(rec.comp, "spine_04"), 120)
                 arm.pose_i = arm.pose_i + 1; arm.pose_t = t
             end
             return

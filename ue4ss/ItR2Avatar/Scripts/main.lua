@@ -441,12 +441,39 @@ local function watch_follow(rec, on)
     end
 end
 
+-- The round patch on the right upper arm is a loose mesh on the game body's jacket sleeve. On an
+-- avatar's thinner arm and narrower shoulder it hung in the air, so it moves to the avatar's own arm
+-- (and back when the avatar comes off). The knife and pouch are real holsters and stay put.
+local PATCH_IN = 1.0 -- how far out, against the jacket's (0.85 sank its middle into Rex's arm)
+local function patch_follow(rec, on)
+    local st = comp_named(rec.pawn, "Stripe_R")
+    if not valid(st) or not valid(rec.body) then return end
+    local sock = FName("Stripe_Socket_R")
+    if not on then
+        if not rec.patch then return end
+        st:K2_AttachToComponent(rec.body, sock, 2, 2, 1, false)
+        rec.patch = nil
+        return
+    end
+    local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+    local bn = FName("upperarm_twist_01_r")
+    if not rec.comp:DoesSocketExist(bn) then bn = FName("upperarm_r") end
+    local t = kml:MakeRelativeTransform(rec.body:GetSocketTransform(sock, 0), rec.body:GetSocketTransform(bn, 0))
+    local l, q = t.Translation, kml:Quat_Rotator(t.Rotation)
+    if not st:K2_AttachToComponent(rec.comp, bn, 2, 2, 1, false) then return end
+    -- The bone's X runs along the arm; Y and Z are the way out to the sleeve.
+    st:K2_SetRelativeLocationAndRotation({ X = l.X, Y = l.Y * PATCH_IN, Z = l.Z * PATCH_IN }, { Pitch = q.Pitch, Yaw = q.Yaw, Roll = q.Roll }, false, {}, true)
+    rec.patch = true
+end
+
 local function show(rec, on)
     rec.shown = on
+    if not on then local ok, e = pcall(patch_follow, rec, false); if not ok then vlog("arm patch: %s", tostring(e)) end end
     if valid(rec.comp) then rec.comp:SetVisibility(on, true) end
     if valid(rec.fp) then rec.fp:SetVisibility(on and S.first_person_body ~= "off", true) end
     set_body_drawn(rec, not on)
     if S.watch_follow ~= "off" then watch_follow(rec, on) end
+    if on then local ok, e = pcall(patch_follow, rec, true); if not ok then log("arm patch: %s", tostring(e)) end end
 end
 
 local function take_off(key, why)
@@ -581,14 +608,14 @@ end
 -- by about a frame of movement (1.3 cm at 2.7 m/s, measured 2026-12-13), and the paw swims
 -- on the grip. Returns the offset, in the mesh's space, that puts the avatar's hand on it.
 local HAND_OFFSET_MAX = 8 -- cm; further off, the arm cannot follow (a hand stuck behind a wall)
-local function hand_offset(rec, c, ax, sd, who)
+local function hand_offset(rec, c, ax, sd)
     local ph = rec.pawn[sd == "l" and "PhysicsHandLeft" or "PhysicsHandRight"]
     if not valid(ph) then return nil end
     local bn = FName("hand_" .. sd)
     local p, q = ph:GetSocketLocation(bn), c:GetSocketLocation(bn)
-    local sc = who == "" and rec.scale or 1.0
+    local sc = rec.scale or 1.0
     local x, y, z = (p.X - q.X) / sc, (p.Y - q.Y) / sc, (p.Z - q.Z) / sc
-    local was = rec["offset_" .. who .. sd] or { X = 0, Y = 0, Z = 0 } -- already in q
+    local was = rec["offset_" .. sd] or { X = 0, Y = 0, Z = 0 } -- already in q
     local o = { X = x * ax[1].X + y * ax[1].Y + z * ax[1].Z + was.X, Y = x * ax[2].X + y * ax[2].Y + z * ax[2].Z + was.Y,
         Z = x * ax[3].X + y * ax[3].Y + z * ax[3].Z + was.Z }
     local len = math.sqrt(o.X ^ 2 + o.Y ^ 2 + o.Z ^ 2)
@@ -598,7 +625,7 @@ local function hand_offset(rec, c, ax, sd, who)
         local k = math.max(0, 2 - len / HAND_OFFSET_MAX) * HAND_OFFSET_MAX / len
         o = { X = o.X * k, Y = o.Y * k, Z = o.Z * k }
     end
-    rec["offset_" .. who .. sd] = o
+    rec["offset_" .. sd] = o
     return o
 end
 
@@ -619,15 +646,16 @@ local function arms()
             local l = natural and elbow_side(rec, from, o, ax, "l", dt) or nil
             local r = natural and elbow_side(rec, from, o, ax, "r", dt) or nil
             if pp then
-                pp.HandOffsetL = anchor and hand_offset(rec, rec.body, ax, "l", "body_") or zero
-                pp.HandOffsetR = anchor and hand_offset(rec, rec.body, ax, "r", "body_") or zero
+                -- Elbows only. The hand is put on the gun once, on the avatar: correcting it here
+                -- too made the two corrections chase each other a frame apart (2.7 cm of swim
+                -- instead of 0.6, measured 2026-12-14).
                 if l then pp.ElbowPoleL = l end
                 if r then pp.ElbowPoleR = r end
                 pp.ElbowAlphaL = l and 1.0 or 0.0
                 pp.ElbowAlphaR = r and 1.0 or 0.0
             end
-            local hl = anchor and hand_offset(rec, c, ax, "l", "") or zero
-            local hr = anchor and hand_offset(rec, c, ax, "r", "") or zero
+            local hl = anchor and hand_offset(rec, c, ax, "l") or zero
+            local hr = anchor and hand_offset(rec, c, ax, "r") or zero
             for _, t in ipairs({ c, rec.fp }) do
                 local inst = valid(t) and t:GetAnimInstance() or nil
                 if valid(inst) then
