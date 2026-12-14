@@ -117,9 +117,13 @@ return function(M)
         return { text = w.PlayerName_txt }
     end
 
+    -- The level is gone and the HUD with it: let go without touching it.
+    function H.forget()
+        H.comp, H.widget, H.set, H.visible, H.key, H.confirmed, H.draws_since_show, H.last_text = nil, nil, nil, false, nil, nil, nil, nil
+    end
     local function destroy()
         if valid(H.comp) then safe(function() H.comp:K2_DestroyComponent(H.comp) end) end
-        H.comp, H.widget, H.set, H.visible, H.key, H.confirmed, H.draws_since_show, H.last_text = nil, nil, nil, false, nil, nil, nil, nil
+        H.forget()
     end
     H.destroy = destroy
 

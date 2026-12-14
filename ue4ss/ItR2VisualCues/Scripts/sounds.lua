@@ -22,6 +22,7 @@ return function(M)
     local L, safe, valid, addr = M.L, M.safe, M.valid, M.addr
     local W = { enemies = {}, worlds = {}, players = {}, signals = {}, queue = {}, count = 0 }
     local CM = 100
+    function W.forget() W.enemies, W.worlds, W.players, W.queue, W.alarm_since = {}, {}, {}, {}, nil end
 
     local function pos_of(o, comp)
         local p = comp and o:K2_GetComponentLocation() or o:K2_GetActorLocation()
@@ -252,6 +253,9 @@ return function(M)
         end
         local pp = pawn.BPC_PlayerPostProcess
         local wave = valid(pp) and (pp.TideAudioStarted == true or playing(pp.TideAudio)) or false
+        -- While a level loads the tablet says "alarm" for a moment (first test run): it has to last.
+        W.alarm_since = alarm and (W.alarm_since or M.clock()) or nil
+        alarm = alarm and M.clock() - W.alarm_since >= 2.5
         if alarm then signal("tablet tide alarm") end
         if wave then signal("tide sound") end
         return alarm, wave

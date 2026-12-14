@@ -10,6 +10,7 @@
 --   spawn = mimic          or fragment, creep: one enemy 10 m behind you, walked toward you,
 --                          then made to shoot (mimic). Host or single player only.
 --   report = 5             seconds between reports (0 = none)
+--   cycles = 5             level changes: from the save to the main menu and back, this often
 --   quit_after = 180       quit the game after this many seconds
 -- Every line it writes starts with "harness:" and goes to UE4SS.log and the session log.
 local M = ...
@@ -21,6 +22,7 @@ for line in io.lines(M.HARNESS_FILE) do
     if k then cfg[k] = v end
 end
 local t0 = os.clock()
+local began = t0
 local REPORT, QUIT = tonumber(cfg.report or "5") or 5, tonumber(cfg.quit_after or "0") or 0
 
 -- Every cue, with distance and direction; every signal the first five times.
@@ -65,7 +67,9 @@ local function cost_report()
     log("cost: %s; HUD %s, updates %d, redraws %d", table.concat(out, ", "), H.visible and "showing" or "hidden", H.draws, H.redraws)
 end
 
+-- The game's own view, with the HUD in it, as the engine's screenshot command saves it.
 local function picture(tag)
+    console("HighResShot 1280x720")
     local rt = valid(H.comp) and safe(function() return H.comp:GetRenderTarget() end)
     if not valid(rt) then log("picture %s: the HUD has no texture", tag); return end
     local name = "vc-" .. os.date("%H%M%S") .. "-" .. tag .. ".png"
@@ -85,6 +89,8 @@ local function spawn()
     M.get_asset((path:gsub("_C$", "")))
     local cls = StaticFindObject(path)
     if not valid(cls) then log("spawn: %s is not loaded", path); return end
+    local cdo = StaticFindObject((path:gsub("%.([^.]+)$", ".Default__%1")))
+    log("spawn: %s, config tag %s, controller %s", path:match("[^.]+$"), tostring(safe(function() return cdo.ConfigTag.TagName:ToString() end)), tostring(safe(function() return cdo.AIControllerClass:GetFullName() end)))
     local at = pawn:K2_GetActorLocation()
     local yaw = math.atan(head.flat.y, head.flat.x) / 2
     local xf = { Rotation = { X = 0, Y = 0, Z = math.sin(yaw), W = math.cos(yaw) },
@@ -112,7 +118,8 @@ if cfg.script == "1" then
     at(23, "picture of the line", function() picture("line") end)
 end
 if cfg.spawn then
-    at(28, "spawn", spawn)
+    if cfg.mod == "off" then at(4, "mod off", function() M.S().enabled = false end) end
+    at(tonumber(cfg.spawn_at or "28"), "spawn", spawn)
     if cfg.spawn == "mimic" then
         at(45, "shoot", function() spawned:StartFire(false) end)
         at(47, "picture while it shoots", function() picture("gunfire") end)
@@ -120,6 +127,8 @@ if cfg.spawn then
     end
 end
 
+local pawn_at, cam = nil, nil
+local cycle, WAIT = 0, tonumber(cfg.settle or "20") or 20
 local level_at, reported, continued, quitting = nil, 0, false, false
 LoopInGameThreadWithDelay(500, function()
     local ok, err = pcall(function()
@@ -134,12 +143,25 @@ LoopInGameThreadWithDelay(500, function()
             log("continue the save: %s", tostring(r))
         end
         if in_level and not level_at then
-            local trg = FindFirstOf("LevelLoadedEventTrigger")
-            if not valid(trg) or safe(function() return trg:IsAllStepsReady() end) == true then level_at = now; log("in a level") end
+            -- (The level's own "all steps ready" never came true in the first run.)
+            pawn_at = pawn_at or now
+            if now - pawn_at > WAIT then level_at = now; log("in a level") end
         end
         if in_level and cfg.close_menu == "1" then
             local ims = FindFirstOf("RadiusIngameMenuSubsystem")
             if valid(ims) and safe(function() return ims:IsInIngameMenu() end) == true then safe(function() ims:SwitchIngameMenu(false) end) end
+        end
+        if level_at and cfg.cam_z and valid(p) then
+            -- Without a headset the camera lies on the floor: hold it at eye height.
+            if not valid(cam) then
+                for _, c in ipairs(M.components(p, "/Script/Engine.CameraComponent")) do if c:GetFName():ToString() == "VR Replicated Camera" then cam = c end end
+            end
+            if valid(cam) then
+                safe(function()
+                    local rl, up = cam.RelativeLocation, p:K2_GetActorLocation().Z + tonumber(cfg.cam_z) - cam:K2_GetComponentLocation().Z
+                    if math.abs(up) > 1 then cam:K2_SetRelativeLocation({ X = rl.X, Y = rl.Y, Z = rl.Z + up }, false, {}, true) end
+                end)
+            end
         end
         if level_at then
             while plan[1] and now - level_at >= plan[1].t do
@@ -150,7 +172,17 @@ LoopInGameThreadWithDelay(500, function()
             end
             if level_at and REPORT > 0 and now - reported >= REPORT then reported = now; cost_report(); enemy_report() end
         end
-        if QUIT > 0 and now - t0 >= QUIT and not quitting then quitting = true; M.write_status(); console("quit") end
+        if level_at and cfg.cycles and now - level_at >= (tonumber(cfg.stay) or 4) then
+            cycle = cycle + 1
+            if cycle > tonumber(cfg.cycles) then
+                if not quitting then quitting = true; log("cycles done"); M.write_status(); console("quit") end
+            else
+                log("cycle %d: leaving the level", cycle)
+                level_at, pawn_at, cam, continued, t0 = nil, nil, nil, false, now - 6
+                console("open /Game/ITR2/Levels/MainMenu/L_MainMenu")
+            end
+        end
+        if QUIT > 0 and now - began >= QUIT and not quitting then quitting = true; M.write_status(); console("quit") end
     end)
     if not ok then log("error: %s", tostring(err)) end
 end)

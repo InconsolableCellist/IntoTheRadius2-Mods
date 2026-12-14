@@ -127,17 +127,31 @@ function M.components(actor, class)
     return valid(cls) and to_list(safe(function() return actor:K2_GetComponentsByClass(cls) end)) or {}
 end
 
-local pc_cache, pc_asked = nil, -1
+-- Your player controller. It dies with every level, and its memory is soon something else's,
+-- which IsValid() cannot tell: keeping it crashed the game while a level loaded (second test
+-- run). The engine's LocalPlayer lives as long as the game and always names the current one,
+-- so that is what is kept. When it names another, everything remembered of the old level is
+-- dropped without being touched.
+local pc_cache, pc_key, lp, lp_asked = nil, nil, nil, -1
+local on_new_level = {}
+M.on_new_level = function(fn) on_new_level[#on_new_level + 1] = fn end
 local function local_pc()
-    if valid(pc_cache) then return pc_cache end
-    pc_cache = nil
-    -- This one walks every object, so while a level loads it runs once a second at most.
-    if os.clock() - pc_asked < 1 then return nil end
-    pc_asked = os.clock()
-    for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
-        if valid(pc) and safe(function() return pc:IsLocalController() end) == true then pc_cache = pc; return pc end
+    if not valid(lp) then
+        lp = nil
+        if os.clock() - lp_asked >= 1 then -- walks every object: once a second at most
+            lp_asked = os.clock()
+            for _, o in ipairs(FindAllOf("LocalPlayer") or {}) do if valid(o) and not lp then lp = o end end
+        end
     end
-    return nil
+    local pc = lp and lp.PlayerController or nil
+    if not valid(pc) then pc = nil end
+    local key = pc and addr(pc) or nil
+    if key ~= pc_key then
+        pc_key = key
+        for _, fn in ipairs(on_new_level) do fn() end
+    end
+    pc_cache = pc
+    return pc
 end
 M.local_pc = local_pc
 
@@ -147,8 +161,8 @@ M.local_pc = local_pc
 local finder = nil
 function M.actors(class)
     local cls = StaticFindObject(class)
-    local pc = pc_cache
-    if not valid(cls) or not valid(pc) then return {} end
+    local pc = local_pc()
+    if not valid(cls) or not pc then return {} end
     if finder ~= "slow" then
         local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
         local function ask(c)
@@ -196,10 +210,8 @@ local function read_head()
     local pc = local_pc()
     local p = pc and pc.Pawn or nil
     if not valid(p) then head, pawn, camera = nil, nil, nil; return end
-    if not valid(pawn) or addr(p) ~= addr(pawn) or not valid(camera) then
-        pawn, camera = p, safe(function() return p.VRReplicatedCamera end)
-        if not valid(camera) then camera = nil; head = nil; return end
-    end
+    pawn, camera = p, safe(function() return p.VRReplicatedCamera end) -- asked anew each time: cheap, and never stale
+    if not valid(camera) then camera = nil; head = nil; return end
     local c, f, u, r = camera:K2_GetComponentLocation(), camera:GetForwardVector(), camera:GetUpVector(), camera:GetRightVector()
     local last = head and head.flat
     head = { x = c.X / 100, y = c.Y / 100, z = c.Z / 100, f = { x = f.X, y = f.Y, z = f.Z }, u = { x = u.X, y = u.Y, z = u.Z }, r = { x = r.X, y = r.Y, z = r.Z } }
@@ -234,6 +246,12 @@ end
 local noise, points, lines, H = L.new_noise(), L.new_points(), {}, nil
 H = part("hud")(M)
 M.H, M.noise, M.points = H, noise, points
+M.on_new_level(function()
+    head, pawn, camera, players = nil, nil, nil, {}
+    noise.entries, noise.quiet, points.list = {}, {}, {}
+    W.forget()
+    H.forget()
+end)
 local counts = { calls_in = 0, calls_out = 0, points = 0 }
 local function cue(f, ...) write_line(fmt(f, ...)); if M.on_cue then M.on_cue(fmt(f, ...)) end end
 
@@ -352,8 +370,9 @@ local function stick_down(pc, side)
 end
 M.stick_down = stick_down -- the harness may replace it
 local function stick_tick(now)
-    if not S.enabled or not S.call or not valid(pc_cache) then return end
-    local pc, w = pc_cache, S.call_thumbstick
+    if not S.enabled or not S.call then return end
+    local pc, w = local_pc(), S.call_thumbstick
+    if not pc then return end
     local l = M.stick_down(pc, "left")
     -- The other stick matters only while this one is in.
     local r = (w ~= "left" or l) and M.stick_down(pc, "right") or false
@@ -483,6 +502,7 @@ local function panel_lines()
     }
 end
 M.panel_lines, M.panel = panel_lines, panel
+M.on_new_level(function() panel.widget, panel.shown = nil, nil end)
 local function panel_update()
     local text = table.concat(panel_lines(), "\n")
     if not S.overlay then
@@ -497,6 +517,8 @@ local function panel_update()
         local cls = M.panel_class()
         local w = valid(cls) and safe(function() return StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary"):Create(pc, cls, pc) end)
         if not valid(w) then
+            panel.fails = (panel.fails or 0) + 1 -- it can fail once while a level loads
+            if panel.fails < 5 then return end
             panel.failed = true
             log("desktop panel: the game's text widget could not be made; status.md has the same lines")
             return

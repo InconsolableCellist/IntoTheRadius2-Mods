@@ -108,6 +108,7 @@ return function(M)
         end
     end
 
+    M.on_new_level(reset)
     function NET.install()
         local function hook(path, tag, fn)
             local ok, err = pcall(RegisterHook, path, function(ctx, arg)

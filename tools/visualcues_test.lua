@@ -232,6 +232,7 @@ local COMMON = {
 debug.setmetatable(obj("None"), {
     __index = function(u, k)
         local o = OBJ[u]
+        if o.reused then o.reused = o.reused + 1 end
         if o.f[k] ~= nil then return o.f[k] end
         return COMMON[k]
     end,
@@ -331,6 +332,11 @@ local function new_world(tag, authority, opts)
         return u
     end
     w.net = function() end
+    -- The engine's own player object: one for the whole game, naming the current controller.
+    w.lp = obj("LocalPlayer", setmetatable({}, { __index = function(_, k)
+        if k ~= "PlayerController" then return nil end
+        for _, u in ipairs(w.pcs) do if OBJ[u].live and OBJ[u].f.IsLocalController() then return u end end
+    end }))
 
     -- The dev game copy's path, for the harness; the files themselves come from ROOT.
     local DEV = "C:/dev/itr2-mod/game/Mods/ItR2VisualCues"
@@ -363,6 +369,7 @@ local function new_world(tag, authority, opts)
         end,
         FindAllOf = function(name)
             w.finds = w.finds + 1
+            if name == "LocalPlayer" then return { w.lp } end
             for path, list in pairs(lists) do if path:match("([^./]+)$") == name then return list() end end
             return nil
         end,
@@ -562,7 +569,11 @@ w.keys["1"](); run({ w }, 1)
 check("a new size rebuilds the HUD", #w.comps, 2)
 check("status.md is written", w.files[ROOT .. "/status.md"] ~= nil and w.files[ROOT .. "/status.md"]:find("Signals seen", 1, true) ~= nil, true)
 -- A level change: everything the mod held is gone
-for _, p in ipairs({ me.obj, me.cam, w.pcs[1], w.hud().obj }) do OBJ[p].live = false end
+-- The old objects' memory has gone to others, so they still pass for valid (this crashed the
+-- game once): the mod must not touch any of them again.
+local old = { me.obj, me.cam, w.pcs[1], w.hud().obj, mimic.obj, w.panel }
+for _, p in ipairs(old) do OBJ[p].f, OBJ[p].class, OBJ[p].reused = {}, "SomethingElse", 0 end
+w.enemies = {}
 w.pawns, w.pcs, w.tablets = {}, {}, {}
 local searches = w.finds
 run({ w }, 5)
@@ -572,6 +583,9 @@ w.pawns, w.pcs = { me.obj }, { w.pc(me, true) }
 run({ w }, 2)
 w.keys["1"](); run({ w }, 1)
 check("after a level change the HUD is on the new camera", w.hud().parent, me.cam)
+local touched = 0
+for _, p in ipairs(old) do touched = touched + OBJ[p].reused; OBJ[p].reused = nil end
+check("nothing of the old level was touched", touched, 0)
 no_errors(w, "no errors over the whole single-player run")
 
 -- Things the game may refuse
@@ -616,7 +630,7 @@ local function dev(control)
 end
 x = dev(nil)
 check("no control file: no harness", x.has("harness"), 0)
-x = dev("script = 1\nreport = 5\nspawn = nosuch\n")
+x = dev("script = 1\nreport = 5\nspawn = nosuch\nsettle = 2\n")
 run({ x }, 35)
 check("harness: test arc, fake call and call are run", x.has("harness: step test arc") + x.has("harness: step fake call") + x.has("harness: step send a call"), 3)
 check("harness: the cost is logged", x.has("harness: cost: ") >= 5 and x.has("harness: cost: .*frame %d") >= 5, true)
