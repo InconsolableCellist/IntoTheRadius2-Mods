@@ -417,11 +417,19 @@ end
 -- Gloves mesh. With an avatar the Gloves stay drawn with only the glove sections hidden,
 -- so the watch stays on the wrist (the paw is where the glove was). Hiding the whole mesh
 -- hid the watch too: the user never saw it (2026-12-17).
+local function glove_signature(c)
+    local names = {}
+    for i = 0, (safe(function() return c:GetNumMaterials() end) or 0) - 1 do
+        names[#names + 1] = safe(function() return c:GetMaterial(i):GetFName():ToString() end) or ""
+    end
+    return names, table.concat(names, "|") .. "|" .. tostring(safe(function() return c.SkeletalMeshAsset:GetFName():ToString() end))
+end
+
 local function glove_sections(c, show)
     local mats = {}
-    for i = 0, (safe(function() return c:GetNumMaterials() end) or 0) - 1 do
-        local m = safe(function() return c:GetMaterial(i):GetFName():ToString() end) or ""
-        if m:find("Gloves", 1, true) then mats[#mats + 1] = i end
+    local names = glove_signature(c)
+    for i, m in ipairs(names) do
+        if m:find("Gloves", 1, true) then mats[#mats + 1] = i - 1 end
     end
     local lods = safe(function() return c:GetNumLODs() end) or 1
     for lod = 0, math.max(lods, 1) - 1 do
@@ -437,6 +445,8 @@ local function set_body_drawn(rec, drawn)
         if valid(e.c) and e.gloves and S.watch ~= "off" then
             -- the watch stays: only the glove sections come and go
             local n = glove_sections(e.c, drawn)
+            rec.glove_sig = (not drawn) and select(2, glove_signature(e.c)) or nil
+            rec.glove_n = n
             if not drawn and not rec.watch_logged then rec.watch_logged = true; log("watch kept on the wrist (%d glove sections hidden)", n) end
             e.c:SetCastShadow(drawn and e.shadow or false)
         elseif valid(e.c) then
@@ -492,6 +502,57 @@ local function patch_follow(rec, on)
     rec.patch = true
 end
 
+-- The helmet hangs on HeadSlotSocket, which the game attaches to the VR camera: on another
+-- player's avatar, whose head is 6 cm lower and turns a little differently, it slid around
+-- (the user, 2026-12-17). For other players it is put on the avatar's Head bone, with the
+-- offset and turn it has from the game's head. Your own stays on your camera, so you reach
+-- for it where your head really is.
+local function helmet_follow(rec, on)
+    local hs = safe(function() return rec.pawn.HeadSlotSocket end)
+    if not valid(hs) then return end
+    if not on then
+        if not rec.helmet then return end
+        hs:K2_AttachToComponent(rec.helmet.parent, FName("None"), 0, 0, 0, false)
+        hs:K2_SetRelativeTransform(rec.helmet.rel, false, {}, true)
+        rec.helmet = nil
+        return
+    end
+    if rec.helmet or (rec.is_local and cfg.helmet_local ~= "1") or not valid(rec.comp) or not valid(rec.body) then return end
+    local parent = hs:GetAttachParent()
+    if not valid(parent) then return end
+    local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+    local g = rec.body:GetSocketTransform(FName("head"), 0)
+    local a = rec.comp:GetSocketTransform(FName("Head"), 0)
+    local sw = hs:K2_GetComponentToWorld()
+    local rel_g = kml:MakeRelativeTransform(sw, g)
+    -- the game's head as it would be on the avatar: its turn, the avatar's head position
+    local g_on_a = { Rotation = g.Rotation, Translation = a.Translation, Scale3D = { X = 1, Y = 1, Z = 1 } }
+    local rel_a = kml:MakeRelativeTransform(kml:ComposeTransforms(rel_g, g_on_a), a)
+    rec.helmet = { parent = parent, rel = hs:GetRelativeTransform() }
+    if not hs:K2_AttachToComponent(rec.comp, FName("Head"), 2, 2, 2, false) then rec.helmet = nil; return end
+    hs:K2_SetRelativeTransform(rel_a, false, {}, true)
+    vlog("helmet slot of %s on the avatar's head", rec.player or "a player")
+end
+
+-- After a level loads the game sets up the gloves' materials (and so their sections) after the
+-- avatar is on: the gloves were found with no glove sections yet and stayed visible until F3
+-- was pressed twice (the user, 2026-12-17). Checked every two seconds: when the materials
+-- changed, or none were found, the glove sections are hidden again.
+local function gloves_recheck(rec)
+    if not rec.shown or S.watch == "off" then return end
+    for _, e in ipairs(rec.stock or {}) do
+        if e.gloves and valid(e.c) then
+            local _, sig = glove_signature(e.c)
+            if sig ~= rec.glove_sig or (rec.glove_n or 0) == 0 then
+                rec.glove_n = glove_sections(e.c, false)
+                rec.glove_sig = sig
+                log("gloves changed: %d glove sections hidden again", rec.glove_n)
+            end
+        end
+    end
+end
+M.gloves_recheck = gloves_recheck
+
 local function show(rec, on)
     rec.shown = on
     if not on then local ok, e = pcall(patch_follow, rec, false); if not ok then vlog("arm patch: %s", tostring(e)) end end
@@ -500,6 +561,7 @@ local function show(rec, on)
     set_body_drawn(rec, not on)
     if S.watch_follow ~= "off" then watch_follow(rec, on) end
     if on then local ok, e = pcall(patch_follow, rec, true); if not ok then log("arm patch: %s", tostring(e)) end end
+    local ok, e = pcall(helmet_follow, rec, on and S.helmet_follow ~= "off"); if not ok then log("helmet: %s", tostring(e)) end
 end
 
 local function take_off(key, why)
@@ -614,7 +676,12 @@ local function elbow_side(rec, c, o, ax, sd, dt) -- c: the body or the avatar
     local nl = math.sqrt(n[1] ^ 2 + n[2] ^ 2 + n[3] ^ 2)
     if fl < 0.1 or nl < 1 then return nil end
     local side = sd == "l" and 1 or -1
-    local w = { side * ELBOW.out - ELBOW.hand * f[1] / fl, -ELBOW.back - ELBOW.hand * f[2] / fl, -1 - ELBOW.hand * f[3] / fl }
+    -- Less outward pull the higher the hands: aiming (hands near shoulder height) the full
+    -- pull lifted the elbows too high (the user, 2026-12-17). Full below
+    -- about half an arm's drop, 70 % at shoulder height and above.
+    local drop = math.max(0, math.min(1, -n[3] / nl / 0.5))
+    local out = ELBOW.out * (0.7 + 0.3 * drop)
+    local w = { side * out - ELBOW.hand * f[1] / fl, -ELBOW.back - ELBOW.hand * f[2] / fl, -1 - ELBOW.hand * f[3] / fl }
     local d = (w[1] * n[1] + w[2] * n[2] + w[3] * n[3]) / (nl * nl)
     for i = 1, 3 do w[i] = w[i] - d * n[i] end
     local wl = math.sqrt(w[1] ^ 2 + w[2] ^ 2 + w[3] ^ 2)
@@ -1380,6 +1447,11 @@ LoopInGameThreadWithDelay(250, function()
         if tick % 4 == 0 then panel_update() end
         if tick % 20 == 0 then write_status() end
         if tick % 120 == 40 then local ok2, e2 = pcall(posture_log); if not ok2 then vlog("posture: %s", tostring(e2)) end end
+        if tick % 8 == 5 then
+            for _, rec in pairs(APPLIED) do
+                if not rec.none then local ok2, e2 = pcall(gloves_recheck, rec); if not ok2 then vlog("gloves: %s", tostring(e2)) end end
+            end
+        end
     end)
     if not ok then
         M.errors = (M.errors or 0) + 1

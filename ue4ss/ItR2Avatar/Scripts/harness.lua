@@ -889,6 +889,16 @@ local function neck_report(tag)
         log("neck %s %s: turn by bone (from rest) %s; head %.1f cm from the camera", tag, e[1], table.concat(parts, ", "), vlen(vsub(hp, cp)))
     end
     -- Facing: the avatar's head against the game's, as each looked in the rest pose.
+    do -- the helmet slot against the avatar's head: constant when it is fixed to it
+        local hs = safe(function() return pawn.HeadSlotSocket end)
+        if valid(hs) then
+            local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+            local r = kml:MakeRelativeTransform(hs:K2_GetComponentToWorld(), rec.comp:GetSocketTransform(FName("Head"), 0))
+            local q = kml:Quat_Rotator(r.Rotation)
+            log("helmet %s: slot on %s, from the avatar's head (%.1f %.1f %.1f) turned (%.0f %.0f %.0f)", tag,
+                tostring(safe(function() return hs:GetAttachParent():GetFName():ToString() end)), r.Translation.X, r.Translation.Y, r.Translation.Z, q.Pitch, q.Yaw, q.Roll)
+        end
+    end
     local gf = { quat_fwd(body, "head") }; local af = { quat_fwd(rec.comp, "Head") }
     if tag == "ahead" then neck.g0, neck.a0 = gf, af end
     local function turned(now, rest) return angle(now[1], rest[1]), angle(now[2], rest[2]) end
@@ -906,7 +916,7 @@ local function neck_report(tag)
         do -- the torso: avatar against game, in the pawn's frame (forward, up), cm
             local f, u = pawn:GetActorForwardVector(), pawn:GetActorUpVector()
             local parts = {}
-            for _, bn in ipairs({ "pelvis", "spine_03", "spine_04", "neck_01", "upperarm_l" }) do
+            for _, bn in ipairs({ "pelvis", "spine_03", "spine_04", "neck_01", "upperarm_l", "Head" }) do
                 local okg, g = pcall(bone, body, bn); local oka, a = pcall(bone, rec.comp, bn)
                 if okg and oka then
                     local d = vsub(a, g)
@@ -914,6 +924,17 @@ local function neck_report(tag)
                 end
             end
             log("torso offset (avatar - game): %s", table.concat(parts, ", "))
+            for _, cn in ipairs({ "Head_Slot_Parent", "HeadSlotSocket" }) do -- where a helmet hangs
+                local hc = safe(function() return pawn[cn] end)
+                if valid(hc) then
+                    local par = safe(function() return hc:GetAttachParent():GetFName():ToString() end)
+                    local sock = safe(function() return hc:GetAttachSocketName():ToString() end)
+                    local w = hc:K2_GetComponentLocation()
+                    local dg, da = vsub(w, bone(body, "head")), vsub(w, bone(rec.comp, "Head"))
+                    log("helmet %s: on %s socket %s; from the game's head %+.1f fwd %+.1f up, from the avatar's %+.1f fwd %+.1f up", cn, tostring(par), tostring(sock),
+                        vdot(dg, f), vdot(dg, u), vdot(da, f), vdot(da, u))
+                end
+            end
             for _, e in ipairs({ { "game", body }, { "avatar", rec.comp } }) do
                 local out = {}
                 for _, bn in ipairs({ "root", "Root", "pelvis", "spine_01", "thigh_l", "calf_l", "foot_l" }) do
@@ -979,6 +1000,9 @@ local function neck_tick()
             if valid(rec.fp) then rec.fp:SetVisibility(false, false) end
             pcall(capture, string.format("%s-neck-%s-front.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X + f.X * 90, Y = h.Y + f.Y * 90, Z = h.Z + 5 }, y + 180, -3, pawn)
             pcall(capture, string.format("%s-neck-%s-side.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X - f.Y * 90, Y = h.Y + f.X * 90, Z = h.Z + 5 }, y - 90, -3, pawn)
+            if cfg.helmet_test == "1" then -- the head from the side, everything drawn (the helmet is its own actor)
+                pcall(capture, string.format("%s-neck-%s-helmet.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X - f.Y * 70, Y = h.Y + f.X * 70, Z = h.Z + 8 }, y - 90, -5, nil)
+            end
             if q[1] == "ahead" or q[1] == "down 50" then -- the whole body from the side, at hip height
                 local pl = pawn:K2_GetActorLocation()
                 local rt = pawn:GetActorRightVector()
@@ -1150,6 +1174,16 @@ LoopInGameThreadWithDelay(1000, function()
                 next_shot = os.time()
                 if cfg.armtest == "1" then local ok3, err3 = pcall(arm_start); if not ok3 then log("armtest start failed: %s", tostring(err3)) end end
                 if cfg.necktest == "1" then neck.on, neck.t0, neck.t, neck.i, neck.rest = true, os.clock(), 0, 1, {} end
+                if cfg.helmet_test == "1" then -- a helmet on the head slot
+                    local ok, e = pcall(function()
+                        local pl = pawn:K2_GetActorLocation()
+                        get_asset("/Game/ITR2/BPs/Items/Equipment/Helmets/BP_Helmet_SSH_94.BP_Helmet_SSH_94")
+                        local h = spawn(pawn, "/Game/ITR2/BPs/Items/Equipment/Helmets/BP_Helmet_SSH_94.BP_Helmet_SSH_94_C", { X = pl.X, Y = pl.Y, Z = pl.Z + 180 }, 0)
+                        pawn.BPC_Head_Slot:InstantHolsterActor(h, {})
+                        return h
+                    end)
+                    log("helmet test: %s", ok and ("on, " .. tostring(e and e:GetFName():ToString())) or tostring(e))
+                end
                 if tonumber(cfg.body_height or "") then -- a shorter or taller body, as the game's setting makes it
                     local ps = pawn.PlayerState
                     local ok, e = pcall(function() ps:SetCharacterBodyHeight(tonumber(cfg.body_height)) end)
