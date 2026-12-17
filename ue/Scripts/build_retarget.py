@@ -61,6 +61,15 @@ def make_rig(name, path, mesh):
     try:
         ok = c.apply_auto_fbik()
         log(f"{name}: auto FBIK -> {ok}")
+        # The pelvis stays where the root retarget put it. By default (pre-pull) the solver
+        # dragged it toward the feet goals: with a short body height setting (the game's legs
+        # scaled to 0.685) the avatar's pelvis ended 14 cm in front of the game's, chest out of
+        # the vest (measured 2026-12-17). The legs are fitted to the game's in the anim blueprint.
+        for i in range(c.get_num_solvers()):
+            sv = c.get_solver_at_index(i)
+            if isinstance(sv, unreal.IKRigFBIKSolver):
+                sv.set_editor_property("root_behavior", unreal.PBIKRootBehavior.PIN_TO_INPUT)
+                log(f"{name}: FBIK solver {i}: root pinned to the input pose")
     except Exception as e:  # noqa: BLE001
         log(f"{name}: auto FBIK failed: {e}")
     have = {str(ch.get_editor_property("chain_name")) for ch in c.get_retarget_chains()}
@@ -147,12 +156,17 @@ def apply_root_lift(rc, name):
             p = line.split("#")[0].split()
             if len(p) == 2 and p[0] == "rootlift":
                 lift = float(p[1])
-    if not lift:
-        return
     rs = rc.get_root_settings()
-    rs.set_editor_property("translation_offset", unreal.Vector(0.0, 0.0, lift))
+    # Horizontally the pelvis is put exactly where the game body's is. Retargeted, its forward
+    # position was scaled like its height: with a short body height setting the game holds its
+    # pelvis further from its origin and the avatar ended 11 to 16 cm in front of it, chest
+    # out of the vest (measured 2026-12-17 at body height 160; 1 cm at 186).
+    rs.set_editor_property("blend_to_source", 1.0)
+    rs.set_editor_property("blend_to_source_weights", unreal.Vector(1.0, 1.0, 0.0))
+    if lift:
+        rs.set_editor_property("translation_offset", unreal.Vector(0.0, 0.0, lift))
     rc.set_root_settings(rs)
-    log(f"root lifted {lift:.1f} cm")
+    log(f"root lifted {lift:.1f} cm, horizontal from the game's pelvis")
 
 
 def apply_lean(rc, mesh, name):

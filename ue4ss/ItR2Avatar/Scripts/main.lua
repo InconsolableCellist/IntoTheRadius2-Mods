@@ -659,6 +659,66 @@ local function hand_offset(rec, c, ax, sd)
     return o
 end
 
+---------------------------------------------------------------------------------------------
+-- Legs. For a shorter (or taller) body height setting the game scales its body's legs
+-- (ABP_Main LegsScale, 0.958 at 186 cm, 0.685 at 160). The avatar's legs did not change, so
+-- they folded up to reach the game's feet: knees 40 degrees more bent and the chest pushed
+-- forward (a friend at a short setting, 2026-12-17). The avatar's legs are scaled the same
+-- way now, relative to the scale its fit was tuned at, and each leg is re-solved to where the
+-- retarget had put its foot (the game's ankle plus a small offset measured while unscaled).
+---------------------------------------------------------------------------------------------
+local LEG_REF = 0.958 -- the game's leg scale at which rootlift was tuned (body height 186)
+local function legs(rec, c, o, ax, insts)
+    rec.leg_tick = (rec.leg_tick or 0) + 1
+    if rec.leg_tick % 30 == 1 then
+        local ai = safe(function() return rec.body:GetAnimInstance() end)
+        local v = valid(ai) and safe(function() return ai.LegsScale.X end)
+        rec.leg_k = (v and v > 0.3 and v < 2) and math.max(0.6, math.min(1.2, v / LEG_REF)) or 1.0
+    end
+    local k = rec.leg_k or 1.0
+    local sc = rec.scale or 1.0
+    local function local_pos(p)
+        local x, y, z = (p.X - o.X) / sc, (p.Y - o.Y) / sc, (p.Z - o.Z) / sc
+        return { X = x * ax[1].X + y * ax[1].Y + z * ax[1].Z, Y = x * ax[2].X + y * ax[2].Y + z * ax[2].Z, Z = x * ax[3].X + y * ax[3].Y + z * ax[3].Z }
+    end
+    local on = math.abs(k - 1) > 0.015 and S.legs ~= "off"
+    rec.foot_d = rec.foot_d or { n = 0 }
+    local fd = rec.foot_d
+    local t = {}
+    for _, sd in ipairs({ "l", "r" }) do
+        local g = local_pos(rec.body:GetSocketLocation(FName("foot_" .. sd)))
+        if not rec.legs_on then
+            -- unscaled: where the retarget puts the avatar's ankle against the game's
+            local a = local_pos(c:GetSocketLocation(FName("foot_" .. sd)))
+            local d = fd[sd] or { X = 0, Y = 0, Z = 0 }
+            local w = 1 / math.min(fd.n + 1, 20)
+            fd[sd] = { X = d.X + (a.X - g.X - d.X) * w, Y = d.Y + (a.Y - g.Y - d.Y) * w, Z = d.Z + (a.Z - g.Z - d.Z) * w }
+        end
+        local d = fd[sd] or { X = 0, Y = 0, Z = 0 }
+        t[sd] = { X = g.X + d.X, Y = g.Y + d.Y, Z = g.Z + d.Z }
+    end
+    if not rec.legs_on then fd.n = fd.n + 1 end
+    local ready = fd.n >= 10
+    if on and ready and not rec.legs_on then
+        rec.legs_on = true
+        log("legs: the game's are scaled %.3f, the avatar's %.3f (feet %.1f/%.1f cm off the game's ankles)", k * LEG_REF, k,
+            math.sqrt(fd.l.X ^ 2 + fd.l.Y ^ 2 + fd.l.Z ^ 2), math.sqrt(fd.r.X ^ 2 + fd.r.Y ^ 2 + fd.r.Z ^ 2))
+    elseif not on and rec.legs_on then
+        rec.legs_on = false
+        log("legs: back to unscaled")
+    end
+    for _, inst in ipairs(insts) do
+        if rec.legs_on then
+            inst.LegScale = { X = k, Y = k, Z = k }
+            inst.FootScale = { X = 1 / k, Y = 1 / k, Z = 1 / k }
+            inst.FootTargetL = t.l; inst.FootTargetR = t.r
+            inst.LegAlpha = 1.0
+        else
+            inst.LegAlpha = 0.0
+        end
+    end
+end
+
 local elbow_last = os.clock()
 local function arms()
     local now = os.clock()
@@ -684,6 +744,13 @@ local function arms()
                 pp.ElbowAlphaL = l and 1.0 or 0.0
                 pp.ElbowAlphaR = r and 1.0 or 0.0
             end
+            local insts = {}
+            for _, t in ipairs({ c, rec.fp }) do
+                local inst = valid(t) and t:GetAnimInstance() or nil
+                if valid(inst) then insts[#insts + 1] = inst end
+            end
+            local ok, e = pcall(legs, rec, c, o, ax, insts)
+            if not ok and not rec.leg_err then rec.leg_err = true; log("legs: %s", tostring(e)) end
             local hl = anchor and hand_offset(rec, c, ax, "l") or zero
             local hr = anchor and hand_offset(rec, c, ax, "r") or zero
             for _, t in ipairs({ c, rec.fp }) do

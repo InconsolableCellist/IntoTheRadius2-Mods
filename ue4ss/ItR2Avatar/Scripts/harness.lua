@@ -895,6 +895,37 @@ local function neck_report(tag)
     local gy, gu = turned(gf, neck.g0); local ay, au = turned(af, neck.a0)
     log("neck %s: head turned %.0f/%.0f deg (game), %.0f/%.0f (avatar) from ahead; pelvis z game %.1f avatar %.1f", tag, gy, gu, ay, au, bone(body, "pelvis").Z, bone(rec.comp, "pelvis").Z)
     if tag == "ahead" then
+        local ps = safe(function() return pawn.PlayerState end)
+        local cfgo = FindFirstOf("PlayerConfig")
+        local ai = safe(function() return body:GetAnimInstance() end)
+        local ls = valid(ai) and safe(function() local v = ai.LegsScale; return string.format("%.3f %.3f %.3f", v.X, v.Y, v.Z) end)
+        log("body height: player %s, default %s (min %s, max %s); game LegsScale %s, leg height %s",
+            tostring(valid(ps) and safe(function() return ps.CharacterBodyHeight end)), tostring(valid(cfgo) and cfgo.DefaultCharacterBodyHeight),
+            tostring(valid(cfgo) and cfgo.MinCharacterBodyHeight), tostring(valid(cfgo) and cfgo.MaxCharacterBodyHeight), tostring(ls),
+            tostring(valid(ai) and safe(function() return ai.LegHeight end)))
+        do -- the torso: avatar against game, in the pawn's frame (forward, up), cm
+            local f, u = pawn:GetActorForwardVector(), pawn:GetActorUpVector()
+            local parts = {}
+            for _, bn in ipairs({ "pelvis", "spine_03", "spine_04", "neck_01", "upperarm_l" }) do
+                local okg, g = pcall(bone, body, bn); local oka, a = pcall(bone, rec.comp, bn)
+                if okg and oka then
+                    local d = vsub(a, g)
+                    parts[#parts + 1] = string.format("%s %+.1f fwd %+.1f up", bn, vdot(d, f), vdot(d, u))
+                end
+            end
+            log("torso offset (avatar - game): %s", table.concat(parts, ", "))
+            for _, e in ipairs({ { "game", body }, { "avatar", rec.comp } }) do
+                local out = {}
+                for _, bn in ipairs({ "root", "Root", "pelvis", "spine_01", "thigh_l", "calf_l", "foot_l" }) do
+                    local ok, t = pcall(function() return e[2]:GetSocketTransform(FName(bn), 2) end)
+                    if ok and t and e[2]:GetBoneIndex(FName(bn)) >= 0 then
+                        out[#out + 1] = string.format("%s at (%.1f %.1f %.1f) scale %.3f", bn, t.Translation.X, t.Translation.Y, t.Translation.Z, t.Scale3D.X)
+                    end
+                end
+                local rl = e[2].RelativeLocation
+                log("component space %s (relative %.1f %.1f %.1f): %s", e[1], rl.X, rl.Y, rl.Z, table.concat(out, ", "))
+            end
+        end
         for _, e in ipairs({ { "game", body }, { "avatar", rec.comp } }) do
             local c = e[2]
             log("legs %s: thigh %.1f, calf %.1f, pelvis-thigh %.1f, ankle-floor %.1f cm, pelvis %.1f above the left ankle", e[1],
@@ -948,6 +979,12 @@ local function neck_tick()
             if valid(rec.fp) then rec.fp:SetVisibility(false, false) end
             pcall(capture, string.format("%s-neck-%s-front.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X + f.X * 90, Y = h.Y + f.Y * 90, Z = h.Z + 5 }, y + 180, -3, pawn)
             pcall(capture, string.format("%s-neck-%s-side.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X - f.Y * 90, Y = h.Y + f.X * 90, Z = h.Z + 5 }, y - 90, -3, pawn)
+            if q[1] == "ahead" or q[1] == "down 50" then -- the whole body from the side, at hip height
+                local pl = pawn:K2_GetActorLocation()
+                local rt = pawn:GetActorRightVector()
+                pcall(capture, string.format("%s-neck-%s-body.png", cfg.shotname, q[1]:gsub(" ", "")), { X = pl.X + rt.X * 230, Y = pl.Y + rt.Y * 230, Z = pl.Z + 95 },
+                    math.deg(math.atan(-rt.Y, -rt.X)), 0, nil)
+            end
             if q[1] == "ahead" then -- the watch: the left wrist from in front and above
                 local w = bone(rec.comp, "hand_l")
                 pcall(capture, string.format("%s-neck-wrist.png", cfg.shotname), { X = w.X + f.X * 35, Y = w.Y + f.Y * 35, Z = w.Z + 25 }, y + 180, -35, pawn)
@@ -1113,6 +1150,11 @@ LoopInGameThreadWithDelay(1000, function()
                 next_shot = os.time()
                 if cfg.armtest == "1" then local ok3, err3 = pcall(arm_start); if not ok3 then log("armtest start failed: %s", tostring(err3)) end end
                 if cfg.necktest == "1" then neck.on, neck.t0, neck.t, neck.i, neck.rest = true, os.clock(), 0, 1, {} end
+                if tonumber(cfg.body_height or "") then -- a shorter or taller body, as the game's setting makes it
+                    local ps = pawn.PlayerState
+                    local ok, e = pcall(function() ps:SetCharacterBodyHeight(tonumber(cfg.body_height)) end)
+                    log("body height set to %s: %s", cfg.body_height, ok and "ok" or tostring(e))
+                end
             end
         elseif state.phase == "run" and cfg.late and not state.late_done and os.time() - state.run_at >= tonumber(cfg.late) then
             state.late_done = true

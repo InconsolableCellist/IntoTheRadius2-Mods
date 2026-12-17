@@ -18,6 +18,6 @@ lean spine_03 8
 pawscale 0.8
 # twistbones 1: forearm twist bones like the game's, so pronation spreads along the forearm.
 twistbones 1
-# rootlift <cm>: raise the pelvis (build_retarget.py); 7 brings the knee bend near the game
-#   body's (it was 20 degrees more bent, 2026-12-16).
-rootlift 7
+# rootlift <cm>: raise the pelvis (build_retarget.py). 7 on 2026-12-16 (knees 20 degrees more
+#   bent than the game body's); 3 since the IK solver no longer pulls the pelvis down (2026-12-17).
+rootlift 3

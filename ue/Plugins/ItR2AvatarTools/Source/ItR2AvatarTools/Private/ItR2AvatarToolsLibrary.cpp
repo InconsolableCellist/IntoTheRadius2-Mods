@@ -88,6 +88,47 @@ static UAnimGraphNode_ModifyBone* AddHandOffset(UEdGraph* Graph, FName Hand, FNa
 	return bOk ? Move : nullptr;
 }
 
+/** Sets one bone's own scale to the variable Scale (bone space), by Alpha. */
+static UAnimGraphNode_ModifyBone* AddBoneScale(UEdGraph* Graph, FName Bone, FName Scale, FName Alpha, int32 X, int32 Y)
+{
+	FGraphNodeCreator<UAnimGraphNode_ModifyBone> Creator(*Graph);
+	UAnimGraphNode_ModifyBone* Node = Creator.CreateNode();
+	Node->Node.BoneToModify.BoneName = Bone;
+	Node->Node.TranslationMode = BMM_Ignore;
+	Node->Node.RotationMode = BMM_Ignore;
+	Node->Node.ScaleMode = BMM_Replace;
+	Node->Node.ScaleSpace = BCS_BoneSpace;
+	Node->NodePosX = X;
+	Node->NodePosY = Y;
+	Creator.Finalize();
+	const bool bOk = DriveByVariable(Graph, Node, TEXT("Scale"), Scale) && DriveByVariable(Graph, Node, TEXT("Alpha"), Alpha);
+	if (!bOk) { UE_LOG(LogTemp, Error, TEXT("[ItR2Tools] scale pins for %s not connected"), *Bone.ToString()); }
+	return bOk ? Node : nullptr;
+}
+
+/** Re-solves one leg so its foot is at the variable Target (component space), by Alpha,
+ *  bending in the plane the knee is already in. Used after the legs are scaled. */
+static UAnimGraphNode_TwoBoneIK* AddLegSolve(UEdGraph* Graph, FName Foot, FName Knee, FName Target, FName Alpha, int32 X, int32 Y)
+{
+	FGraphNodeCreator<UAnimGraphNode_TwoBoneIK> Creator(*Graph);
+	UAnimGraphNode_TwoBoneIK* IK = Creator.CreateNode();
+	IK->Node.IKBone.BoneName = Foot;
+	IK->Node.EffectorLocationSpace = BCS_ComponentSpace;
+	IK->Node.JointTargetLocationSpace = BCS_BoneSpace;
+	IK->Node.JointTarget = FBoneSocketTarget(Knee);
+	IK->Node.JointTargetLocation = FVector::ZeroVector;
+	IK->Node.bAllowStretching = false;
+	IK->Node.bTakeRotationFromEffectorSpace = false;
+	IK->Node.bMaintainEffectorRelRot = true;
+	IK->Node.bAllowTwist = false;
+	IK->NodePosX = X;
+	IK->NodePosY = Y;
+	Creator.Finalize();
+	const bool bOk = DriveByVariable(Graph, IK, TEXT("EffectorLocation"), Target) && DriveByVariable(Graph, IK, TEXT("Alpha"), Alpha);
+	if (!bOk) { UE_LOG(LogTemp, Error, TEXT("[ItR2Tools] leg pins for %s not connected"), *Foot.ToString()); }
+	return bOk ? IK : nullptr;
+}
+
 UAnimBlueprint* UItR2AvatarToolsLibrary::MakeRetargetAnimBlueprint(USkeletalMesh* TargetMesh, UIKRetargeter* Retargeter,
 	const FString& PackagePath, const FString& AssetName)
 {
@@ -177,6 +218,15 @@ UAnimBlueprint* UItR2AvatarToolsLibrary::MakeRetargetAnimBlueprint(USkeletalMesh
 	FEdGraphPinType FloatType(UEdGraphSchema_K2::PC_Real, UEdGraphSchema_K2::PC_Float, nullptr, EPinContainerType::None, false, FEdGraphTerminalType());
 	for (const TCHAR* Name : { TEXT("ElbowPoleL"), TEXT("ElbowPoleR"), TEXT("HandOffsetL"), TEXT("HandOffsetR") }) { FBlueprintEditorUtils::AddMemberVariable(AnimBP, Name, VectorType); }
 	for (const TCHAR* Name : { TEXT("ElbowAlphaL"), TEXT("ElbowAlphaR") }) { FBlueprintEditorUtils::AddMemberVariable(AnimBP, Name, FloatType, TEXT("0.0")); }
+	// Legs (avatar with a retargeter only): the game shortens its body's legs for a shorter
+	// body height setting (ABP_Main LegsScale); the avatar's are scaled to match, its feet kept
+	// their size, and each leg re-solved to the foot target. LegAlpha 0 = off.
+	const bool bLegs = Retargeter != nullptr;
+	if (bLegs)
+	{
+		for (const TCHAR* Name : { TEXT("LegScale"), TEXT("FootScale"), TEXT("FootTargetL"), TEXT("FootTargetR") }) { FBlueprintEditorUtils::AddMemberVariable(AnimBP, Name, VectorType); }
+		FBlueprintEditorUtils::AddMemberVariable(AnimBP, TEXT("LegAlpha"), FloatType, TEXT("0.0"));
+	}
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(AnimBP);
 	FKismetEditorUtilities::CompileBlueprint(AnimBP);
 
@@ -194,6 +244,24 @@ UAnimBlueprint* UItR2AvatarToolsLibrary::MakeRetargetAnimBlueprint(USkeletalMesh
 	{
 		return nullptr;
 	}
+	TArray<UEdGraphNode*> LegChain;
+	if (bLegs)
+	{
+		int32 Y = Root->NodePosY + 700;
+		for (const TCHAR* Side : { TEXT("l"), TEXT("r") })
+		{
+			const FName Thigh(*FString::Printf(TEXT("thigh_%s"), Side));
+			const FName Calf(*FString::Printf(TEXT("calf_%s"), Side));
+			const FName Foot(*FString::Printf(TEXT("foot_%s"), Side));
+			const FName Target(*FString::Printf(TEXT("FootTarget%s"), *FString(Side).ToUpper()));
+			UEdGraphNode* A = AddBoneScale(AnimGraph, Thigh, TEXT("LegScale"), TEXT("LegAlpha"), Root->NodePosX - 1200, Y);
+			UEdGraphNode* B = AddBoneScale(AnimGraph, Foot, TEXT("FootScale"), TEXT("LegAlpha"), Root->NodePosX - 1050, Y);
+			UEdGraphNode* C = AddLegSolve(AnimGraph, Foot, Calf, Target, TEXT("LegAlpha"), Root->NodePosX - 900, Y);
+			if (!A || !B || !C) { return nullptr; }
+			LegChain.Append({ A, B, C });
+			Y += 250;
+		}
+	}
 	const UEdGraphSchema* Schema = AnimGraph->GetSchema();
 	auto Link = [Schema](UEdGraphNode* From, UEdGraphNode* To, const TCHAR* InName)
 	{
@@ -201,7 +269,14 @@ UAnimBlueprint* UItR2AvatarToolsLibrary::MakeRetargetAnimBlueprint(USkeletalMesh
 		UEdGraphPin* In = FindPin(To, EGPD_Input, InName);
 		return Out && In && Schema->TryCreateConnection(Out, In);
 	};
-	if (!Link(Source, ToComponent, TEXT("LocalPose")) || !Link(ToComponent, MoveLeft, TEXT("ComponentPose")) || !Link(MoveLeft, MoveRight, TEXT("ComponentPose"))
+	// Retarget -> component space -> [legs] -> hand offsets -> elbows -> ...
+	UEdGraphNode* Prev = ToComponent;
+	for (UEdGraphNode* N : LegChain)
+	{
+		if (!Link(Prev, N, TEXT("ComponentPose"))) { UE_LOG(LogTemp, Error, TEXT("[ItR2Tools] could not connect the legs")); return nullptr; }
+		Prev = N;
+	}
+	if (!Link(Source, ToComponent, TEXT("LocalPose")) || !Link(Prev, MoveLeft, TEXT("ComponentPose")) || !Link(MoveLeft, MoveRight, TEXT("ComponentPose"))
 		|| !Link(MoveRight, Left, TEXT("ComponentPose")) || !Link(Left, Right, TEXT("ComponentPose"))
 		|| !Link(Right, ToLocal, TEXT("ComponentPose")) || !Link(ToLocal, Root, TEXT("Result")))
 	{
