@@ -952,6 +952,13 @@ local function neck_tick()
                 local w = bone(rec.comp, "hand_l")
                 pcall(capture, string.format("%s-neck-wrist.png", cfg.shotname), { X = w.X + f.X * 35, Y = w.Y + f.Y * 35, Z = w.Z + 25 }, y + 180, -35, pawn)
                 pcall(capture, string.format("%s-neck-wrist-scene.png", cfg.shotname), { X = w.X + f.X * 35, Y = w.Y + f.Y * 35, Z = w.Z + 25 }, y + 180, -35, nil)
+                -- as the player sees it: from the eyes, looking at the wrist (scene, the first-person copy shown)
+                local cp = comp_named(pawn, "VR Replicated Camera"):K2_GetComponentLocation()
+                local d = vsub(w, cp)
+                if valid(rec.fp) then rec.fp:SetVisibility(true, false) end
+                pcall(capture, string.format("%s-neck-wrist-eyes.png", cfg.shotname), { X = cp.X + d.X * 0.5, Y = cp.Y + d.Y * 0.5, Z = cp.Z + d.Z * 0.5 },
+                    math.deg(math.atan(d.Y, d.X)), math.deg(math.atan(d.Z, math.sqrt(d.X * d.X + d.Y * d.Y))), nil)
+                if valid(rec.fp) then rec.fp:SetVisibility(false, false) end
             end
             if valid(rec.fp) then rec.fp:SetVisibility(true, false) end
         end

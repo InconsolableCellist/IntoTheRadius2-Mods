@@ -413,9 +413,33 @@ local function event(fmt, ...)
     log("%s", string.format(fmt, ...))
 end
 
+-- The game's watch (bracelet, compass and ash screen) is three material sections of the
+-- Gloves mesh. With an avatar the Gloves stay drawn with only the glove sections hidden,
+-- so the watch stays on the wrist (the paw is where the glove was). Hiding the whole mesh
+-- hid the watch too: the user never saw it (2026-12-17).
+local function glove_sections(c, show)
+    local mats = {}
+    for i = 0, (safe(function() return c:GetNumMaterials() end) or 0) - 1 do
+        local m = safe(function() return c:GetMaterial(i):GetFName():ToString() end) or ""
+        if m:find("Gloves", 1, true) then mats[#mats + 1] = i end
+    end
+    local lods = safe(function() return c:GetNumLODs() end) or 1
+    for lod = 0, math.max(lods, 1) - 1 do
+        for sec = 0, 15 do
+            for _, mi in ipairs(mats) do safe(function() c:ShowMaterialSection(mi, sec, show, lod) end) end
+        end
+    end
+    return #mats
+end
+
 local function set_body_drawn(rec, drawn)
     for _, e in ipairs(rec.stock or {}) do
-        if valid(e.c) then
+        if valid(e.c) and e.gloves and S.watch ~= "off" then
+            -- the watch stays: only the glove sections come and go
+            local n = glove_sections(e.c, drawn)
+            if not drawn and not rec.watch_logged then rec.watch_logged = true; log("watch kept on the wrist (%d glove sections hidden)", n) end
+            e.c:SetCastShadow(drawn and e.shadow or false)
+        elseif valid(e.c) then
             if drawn then
                 e.c:SetRenderInMainPass(e.main); e.c:SetRenderInDepthPass(e.depth); e.c:SetCastShadow(e.shadow)
             else
@@ -553,9 +577,10 @@ local function apply(p, is_local, player_name)
     -- The game body keeps animating while it is not drawn (the avatar copies its pose).
     b.VisibilityBasedAnimTickOption = 0
     rec.stock = {}
-    for _, c in ipairs({ b, comp_named(p, "HeadMesh"), comp_named(p, "Gloves") }) do
+    local gl = comp_named(p, "Gloves")
+    for _, c in ipairs({ b, comp_named(p, "HeadMesh"), gl }) do
         if valid(c) then
-            rec.stock[#rec.stock + 1] = { c = c, main = c.bRenderInMainPass ~= false, depth = c.bRenderInDepthPass ~= false, shadow = c.CastShadow ~= false }
+            rec.stock[#rec.stock + 1] = { c = c, main = c.bRenderInMainPass ~= false, depth = c.bRenderInDepthPass ~= false, shadow = c.CastShadow ~= false, gloves = c == gl }
         end
     end
     APPLIED[key] = rec
