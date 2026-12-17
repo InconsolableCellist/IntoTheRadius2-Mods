@@ -129,6 +129,32 @@ def qmul(a, b):
         a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z)
 
 
+def apply_root_lift(rc, name):
+    """rootlift <cm> in the fit file: raise the avatar's pelvis by that much (the
+    retarget root's static offset), feet staying on the game's ankles.
+
+    The avatars' legs (thigh 43.6 + calf 52.8 cm) are 5 cm longer than the game
+    body's (46.3 + 45.2), but the root is placed by the ratio of the reference pelvis
+    heights, which put the avatar's pelvis 1.5 cm lower above the ankle than the
+    game's. Its knees were 20 degrees more bent than the game body's in every pose
+    (measured 2026-12-16: standing 94 against 114, looking down 144 against 169); a
+    friend found them far too bent. From the knee triangle the pelvis needed 4 to 10
+    cm more by pose."""
+    path = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "..", "..", "avatars", f"{name}.fit.txt")
+    lift = 0.0
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8"):
+            p = line.split("#")[0].split()
+            if len(p) == 2 and p[0] == "rootlift":
+                lift = float(p[1])
+    if not lift:
+        return
+    rs = rc.get_root_settings()
+    rs.set_editor_property("translation_offset", unreal.Vector(0.0, 0.0, lift))
+    rc.set_root_settings(rs)
+    log(f"root lifted {lift:.1f} cm")
+
+
 def apply_lean(rc, mesh, name):
     """Gear fit: lean the avatar's upper body back in the target retarget pose.
 
@@ -328,6 +354,7 @@ def main():
         log(f"auto align failed: {e}")
     align_fingers(rc, proxy, mesh)
     apply_lean(rc, mesh, name)
+    apply_root_lift(rc, name)
     for ch in unreal.IKRigController.get_controller(dst).get_retarget_chains():
         cn = ch.get_editor_property("chain_name")
         srcn = rc.get_source_chain(cn)
@@ -343,6 +370,17 @@ def main():
             s.set_editor_property("fk", fk)
             rc.set_retarget_chain_settings(cn, s)
             log(f"finger chain {cn}: one to one")
+            continue
+        if str(cn) == "Neck":
+            # The game's neck is two bones (neck_01, neck_02), an avatar's often one. The
+            # default mapping gave that one bone only neck_01's turn: the head then swivelled
+            # on a neck that hardly moved (the user, in VR, 2026-12-16). Mapped from the end,
+            # it gets neck_02's, which holds the whole neck's turn.
+            fk = s.get_editor_property("fk")
+            fk.set_editor_property("rotation_mode", unreal.RetargetRotationMode.ONE_TO_ONE_REVERSED)
+            s.set_editor_property("fk", fk)
+            rc.set_retarget_chain_settings(cn, s)
+            log(f"neck chain {cn} <- {srcn}: one to one from the end")
             continue
         if goal and str(goal) != "None" and "Leg" in str(cn):
             # Feet on the floor. Both leg chains end at the ankle now; the goal

@@ -23,6 +23,12 @@ do
     end
 end
 log("harness: started%s", CLIENT and " (network test client copy)" or "")
+-- elbow_out / elbow_back / elbow_hand / elbow_rate: try other elbow pole weights (main.lua ELBOW).
+for _, k in ipairs({ "out", "back", "hand", "rate" }) do
+    local v = tonumber(cfg["elbow_" .. k] or "")
+    if v and M.ELBOW then M.ELBOW[k] = v end
+end
+if M.ELBOW then log("elbow pole: out %.2f, back %.2f, hand %.2f, rate %.0f", M.ELBOW.out, M.ELBOW.back, M.ELBOW.hand, M.ELBOW.rate) end
 local function apply(p, is_local, name) return M.apply(p, is_local, name) end
 
 local DELAY = tonumber(cfg.delay or "10") or 10
@@ -838,6 +844,127 @@ local function arm_tick()
         console("quit")
     end
 end
+-- necktest=1: the VR camera is turned (yaw, pitch, roll) and held; each pose logs how the game
+-- body's and the avatar's neck and head bones turn, the knees, and where the watch is.
+local neck = {}
+local NECK_POSES = { { "ahead", 0, 0, 0 }, { "left 60", 0, -60, 0 }, { "right 60", 0, 60, 0 }, { "down 50", -50, 0, 0 },
+    { "up 30", 30, 0, 0 }, { "tilt 25", 0, 0, 25 }, { "down-left", -40, -45, 0 }, { "low 140", 0, 0, 0, 140 }, { "low 120", 0, 0, 0, 120 } }
+local function quat_fwd(c, n) -- a bone's axes in world space
+    local t = c:GetSocketTransform(FName(n), 0)
+    local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+    local r = kml:Quat_Rotator(t.Rotation)
+    return kml:GetForwardVector(r), kml:GetUpVector(r), kml:GetRightVector(r), t.Translation
+end
+local function chain(c, from)
+    local out, n = {}, FName(from)
+    for _ = 1, 8 do
+        local nm = n:ToString()
+        if nm == "None" or nm == "" then break end
+        out[#out + 1] = nm
+        if nm:find("spine_0[1-3]") then break end
+        n = c:GetParentBone(n)
+    end
+    return out
+end
+local function neck_report(tag)
+    local rec = APPLIED[pawn:GetFullName()]
+    local cam = comp_named(pawn, "VR Replicated Camera")
+    local cf = cam:GetForwardVector()
+    for _, e in ipairs({ { "game", body, "head" }, { "avatar", rec.comp, "Head" } }) do
+        local c = e[2]
+        local hn = c:GetBoneIndex(FName(e[3])) >= 0 and e[3] or (e[3] == "head" and "Head" or "head")
+        local names = chain(c, hn)
+        local parts = {}
+        for i = 1, #names - 1 do
+            local f1, u1 = quat_fwd(c, names[i]); local f2, u2 = quat_fwd(c, names[i + 1])
+            parts[#parts + 1] = string.format("%s %.0f", names[i], math.max(angle(f1, f2) - (neck.rest[e[1] .. names[i]] or 0), angle(u1, u2) - (neck.rest[e[1] .. names[i] .. "u"] or 0)))
+            if tag == "ahead" then neck.rest[e[1] .. names[i]] = angle(f1, f2); neck.rest[e[1] .. names[i] .. "u"] = angle(u1, u2) end
+        end
+        -- Which bone axis looks the camera's way: the one that matches best.
+        local hf, hu, hr, hp = quat_fwd(c, hn)
+        local best = 999
+        for _, v in ipairs({ hf, hu, hr, { X = -hf.X, Y = -hf.Y, Z = -hf.Z }, { X = -hu.X, Y = -hu.Y, Z = -hu.Z }, { X = -hr.X, Y = -hr.Y, Z = -hr.Z } }) do best = math.min(best, angle(v, cf)) end
+        neck.axis = neck.axis or {}
+        local cp = cam:K2_GetComponentLocation()
+        log("neck %s %s: turn by bone (from rest) %s; head %.1f cm from the camera", tag, e[1], table.concat(parts, ", "), vlen(vsub(hp, cp)))
+    end
+    -- Facing: the avatar's head against the game's, as each looked in the rest pose.
+    local gf = { quat_fwd(body, "head") }; local af = { quat_fwd(rec.comp, "Head") }
+    if tag == "ahead" then neck.g0, neck.a0 = gf, af end
+    local function turned(now, rest) return angle(now[1], rest[1]), angle(now[2], rest[2]) end
+    local gy, gu = turned(gf, neck.g0); local ay, au = turned(af, neck.a0)
+    log("neck %s: head turned %.0f/%.0f deg (game), %.0f/%.0f (avatar) from ahead; pelvis z game %.1f avatar %.1f", tag, gy, gu, ay, au, bone(body, "pelvis").Z, bone(rec.comp, "pelvis").Z)
+    if tag == "ahead" then
+        for _, e in ipairs({ { "game", body }, { "avatar", rec.comp } }) do
+            local c = e[2]
+            log("legs %s: thigh %.1f, calf %.1f, pelvis-thigh %.1f, ankle-floor %.1f cm, pelvis %.1f above the left ankle", e[1],
+                vlen(vsub(bone(c, "thigh_l"), bone(c, "calf_l"))), vlen(vsub(bone(c, "calf_l"), bone(c, "foot_l"))),
+                vlen(vsub(bone(c, "pelvis"), bone(c, "thigh_l"))), bone(c, "foot_l").Z - pawn:K2_GetActorLocation().Z, bone(c, "pelvis").Z - bone(c, "foot_l").Z)
+        end
+    end
+    for _, sd in ipairs({ "l", "r" }) do
+        local g = angle(vsub(bone(body, "thigh_" .. sd), bone(body, "calf_" .. sd)), vsub(bone(body, "foot_" .. sd), bone(body, "calf_" .. sd)))
+        local a = angle(vsub(bone(rec.comp, "thigh_" .. sd), bone(rec.comp, "calf_" .. sd)), vsub(bone(rec.comp, "foot_" .. sd), bone(rec.comp, "calf_" .. sd)))
+        log("knee %s %s: game %.0f deg, avatar %.0f deg (180 = straight)", tag, sd, g, a)
+    end
+    local br = safe(function() return pawn.BPC_PlayerBracelet.BraceletMesh end)
+    if valid(br) then local ok, e = pcall(function()
+        local w = br:K2_GetComponentLocation()
+        local nb = br:GetNumBones()
+        local b0 = nb > 0 and br:GetBoneName(0):ToString() or "?"
+        -- Where it is drawn: its first bone (Bounds is not readable from Lua).
+        local wb = nb > 0 and br:GetSocketLocation(br:GetBoneName(0)) or w
+        log("watch %s: visible %s, hidden in game %s, owner no see %s, only owner %s, leader %s, %d bones (first %s), first bone %.0f cm from the avatar's left hand, %.0f from the game's; mesh %s",
+            tag, tostring(br:IsVisible()), tostring(br.bHiddenInGame), tostring(br.bOwnerNoSee), tostring(br.bOnlyOwnerSee),
+            tostring(safe(function() return br.LeaderPoseComponent:get():GetFName():ToString() end) or safe(function() return br.LeaderPoseComponent:GetFName():ToString() end)), nb, b0,
+            vlen(vsub(wb, bone(rec.comp, "hand_l"))), vlen(vsub(wb, bone(body, "hand_l"))), tostring(safe(function() return br.SkeletalMeshAsset:GetFullName() end)))
+        for _, bn in ipairs({ "hand_l", "lowerarm_l" }) do
+            if br:GetBoneIndex(FName(bn)) >= 0 then log("watch %s: its %s %.1f cm from the avatar's, %.1f from the game's", tag, bn, vlen(vsub(bone(br, bn), bone(rec.comp, bn))), vlen(vsub(bone(br, bn), bone(body, bn)))) end
+        end
+        log("watch %s: component %.0f cm from the avatar's left hand, %.0f from the game's", tag, vlen(vsub(w, bone(rec.comp, "hand_l"))), vlen(vsub(w, bone(body, "hand_l"))))
+    end); if not ok then log("watch %s: report failed: %s", tag, tostring(e)) end end
+end
+local function neck_tick()
+    if not neck.on or not valid(pawn) then return end
+    local t = os.clock() - neck.t0
+    local q = NECK_POSES[neck.i]
+    if not q then log("necktest done"); neck.on = false; neck.done = true; console("quit"); return end
+    local cam = comp_named(pawn, "VR Replicated Camera")
+    local rl = cam.RelativeLocation
+    safe(function() cam:K2_SetRelativeRotation({ Pitch = q[2], Yaw = q[3], Roll = q[4] }, false, {}, true) end)
+    if q[5] then
+        local up = pawn:K2_GetActorLocation().Z + q[5] - cam:K2_GetComponentLocation().Z
+        safe(function() cam:K2_SetRelativeLocation({ X = rl.X, Y = rl.Y, Z = rl.Z + up }, false, {}, true) end)
+        cfg.cam_z = tostring(q[5])
+    end
+    arm_static(ARM_POSES[3])
+    if t - neck.t > 2.5 then
+        neck_report(q[1])
+        local rec = APPLIED[pawn:GetFullName()]
+        if cfg.neck_shots == "1" then
+            local h = bone(rec.comp, "Head")
+            local f = pawn:GetActorForwardVector()
+            local y = math.deg(math.atan(f.Y, f.X))
+            if valid(rec.fp) then rec.fp:SetVisibility(false, false) end
+            pcall(capture, string.format("%s-neck-%s-front.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X + f.X * 90, Y = h.Y + f.Y * 90, Z = h.Z + 5 }, y + 180, -3, pawn)
+            pcall(capture, string.format("%s-neck-%s-side.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X - f.Y * 90, Y = h.Y + f.X * 90, Z = h.Z + 5 }, y - 90, -3, pawn)
+            if q[1] == "ahead" then -- the watch: the left wrist from in front and above
+                local w = bone(rec.comp, "hand_l")
+                pcall(capture, string.format("%s-neck-wrist.png", cfg.shotname), { X = w.X + f.X * 35, Y = w.Y + f.Y * 35, Z = w.Z + 25 }, y + 180, -35, pawn)
+                pcall(capture, string.format("%s-neck-wrist-scene.png", cfg.shotname), { X = w.X + f.X * 35, Y = w.Y + f.Y * 35, Z = w.Z + 25 }, y + 180, -35, nil)
+            end
+            if valid(rec.fp) then rec.fp:SetVisibility(true, false) end
+        end
+        neck.i, neck.t = neck.i + 1, t
+    end
+end
+if cfg.necktest == "1" then
+    LoopInGameThreadAfterFrames(1, function()
+        local ok, e = pcall(neck_tick)
+        if not ok and not neck.err then neck.err = true; log("necktest failed: %s", tostring(e)) end
+        return neck.done == true
+    end)
+end
 if cfg.armtest == "1" then
     -- Once per frame on the game thread; an 8 ms LoopAsync crashed the game (2026-12-13).
     LoopInGameThreadAfterFrames(1, function()
@@ -978,6 +1105,7 @@ LoopInGameThreadWithDelay(1000, function()
                 end
                 next_shot = os.time()
                 if cfg.armtest == "1" then local ok3, err3 = pcall(arm_start); if not ok3 then log("armtest start failed: %s", tostring(err3)) end end
+                if cfg.necktest == "1" then neck.on, neck.t0, neck.t, neck.i, neck.rest = true, os.clock(), 0, 1, {} end
             end
         elseif state.phase == "run" and cfg.late and not state.late_done and os.time() - state.run_at >= tonumber(cfg.late) then
             state.late_done = true

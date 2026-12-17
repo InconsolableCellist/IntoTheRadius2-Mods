@@ -428,13 +428,15 @@ end
 -- Show the avatar (and hide the game body) or the reverse. The owner-only copy
 -- follows the avatar, unless first_person_body = off.
 -- The wrist watch (the game's bracelet) is a skinned mesh that follows the game
--- body's bones. With an avatar it follows the avatar's instead, by bone name
--- (the avatar's arm bones carry the game's names), so it sits on the paw's wrist.
+-- body's bones, and it keeps doing so with an avatar: the avatar's hands are put
+-- where the game's are, so the watch is on the paw's wrist. (It used to follow the
+-- avatar by bone name, but the avatar lacks most of its 162 bones and the watch was
+-- drawn at the world origin: the user never saw it, 2026-12-16.)
 local function watch_follow(rec, on)
     local br = safe(function() return rec.pawn.BPC_PlayerBracelet.BraceletMesh end)
     if not valid(br) then return end
     local body = comp_named(rec.pawn, "CharacterMesh0")
-    local leader = (on and valid(rec.comp)) and rec.comp or body
+    local leader = body
     if valid(leader) then
         safe(function() br:SetLeaderPoseComponent(leader, true, false) end)
         rec.watch = on and br or nil
@@ -568,7 +570,10 @@ end
 -- rule, down, out and a little back, pulled opposite to where the fingers point, so the
 -- forearm comes in behind the hand. The hands do not move.
 ---------------------------------------------------------------------------------------------
-local ELBOW = { out = 0.6, back = 0.4, hand = 1.0, rate = 20 }
+-- out 0.6 -> 1.2 (2026-12-17, the user asked to drive the elbows more): the wrist bends less
+-- in 11 of 16 test poses (3 to 9 degrees), the elbows sit 3 to 12 cm further out.
+local ELBOW = { out = 1.2, back = 0.4, hand = 1.0, rate = 20 }
+M.ELBOW = ELBOW -- the harness tries other values
 local function elbow_side(rec, c, o, ax, sd, dt) -- c: the body or the avatar
     local function at(bn)
         local p = c:GetSocketLocation(FName(bn .. sd))
@@ -1243,6 +1248,28 @@ local MM = {
 }
 for k, v in pairs(MM) do M[k] = v end
 M.rebuild_local = rebuild_local
+
+-- Every 30 s while your avatar shows, one line in the session log on how you stand: how high
+-- your eyes are above your feet, and how bent the game's knees and the avatar's are. For bent
+-- knees (a player who needed to move his playspace up, 2026-12-16): the game's knees bent too
+-- means the game thinks you crouch; only the avatar's means its legs are too long for the body.
+local function posture_log()
+    local rec = local_rec()
+    if not rec or not rec.shown or not valid(rec.comp) or not valid(rec.body) then return end
+    local cam = comp_named(rec.pawn, "VR Replicated Camera")
+    if not valid(cam) then return end
+    local function at(c, n) return c:GetSocketLocation(FName(n)) end
+    local function knee(c, sd)
+        local t, k, f = at(c, "thigh_" .. sd), at(c, "calf_" .. sd), at(c, "foot_" .. sd)
+        local a, b = { t.X - k.X, t.Y - k.Y, t.Z - k.Z }, { f.X - k.X, f.Y - k.Y, f.Z - k.Z }
+        local la, lb = math.sqrt(a[1] ^ 2 + a[2] ^ 2 + a[3] ^ 2), math.sqrt(b[1] ^ 2 + b[2] ^ 2 + b[3] ^ 2)
+        return math.deg(math.acos(math.max(-1, math.min(1, (a[1] * b[1] + a[2] * b[2] + a[3] * b[3]) / (la * lb + 1e-9)))))
+    end
+    local feet = math.min(at(rec.body, "foot_l").Z, at(rec.body, "foot_r").Z)
+    log("posture: eyes %.0f cm above the ankles; knees (180 = straight) game %.0f/%.0f, avatar %.0f/%.0f; pelvis %.0f cm (game) %.0f (avatar) above the ankles",
+        cam:K2_GetComponentLocation().Z - feet, knee(rec.body, "l"), knee(rec.body, "r"), knee(rec.comp, "l"), knee(rec.comp, "r"),
+        at(rec.body, "pelvis").Z - feet, at(rec.comp, "pelvis").Z - feet)
+end
 M.style_panel = style_panel
 
 local tick = 0
@@ -1260,6 +1287,7 @@ LoopInGameThreadWithDelay(250, function()
         if tick % 4 == 2 then local ok2, e2 = pcall(net_tick); if not ok2 then log("Net sync: tick error: %s", tostring(e2)) end end
         if tick % 4 == 0 then panel_update() end
         if tick % 20 == 0 then write_status() end
+        if tick % 120 == 40 then local ok2, e2 = pcall(posture_log); if not ok2 then vlog("posture: %s", tostring(e2)) end end
     end)
     if not ok then
         M.errors = (M.errors or 0) + 1
