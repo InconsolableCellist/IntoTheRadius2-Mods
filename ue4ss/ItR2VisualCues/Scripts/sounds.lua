@@ -187,6 +187,24 @@ return function(M)
         local cfg, a = M.S(), e.actor
         if not same(e) then W.enemies[e.key] = nil; return end
         e.pos = pos_of(a)
+        if M.trace and e.kind == "mimic" then -- dev: does its footstep sound play once per step?
+            local t = e.tr or { at = now, steps = 0, p = e.pos, polls = 0 }
+            e.tr = t
+            local fc = safe(function() return a.FootstepsSoundComponent end)
+            local on = valid(fc) and playing(fc)
+            if on and not t.on then t.steps = t.steps + 1 end
+            t.on, t.polls = on, t.polls + 1
+            if now - t.at >= 2 then
+                local mv = math.sqrt((e.pos.x - t.p.x) ^ 2 + (e.pos.y - t.p.y) ^ 2) / (now - t.at)
+                local v = safe(function() return a:GetVelocity() end)
+                M.log("trace2 %s #%d: %.1f m away, moved %.2f m/s, velocity %.2f m/s, footstep sound started %d times in %d polls, volume %.2f, footsteps to %.0f m",
+                    e.name, e.seq, dist(e.pos, head), mv, v and math.sqrt(v.X * v.X + v.Y * v.Y) / CM or -1, t.steps, t.polls,
+                    safe(function() return fc.VolumeMultiplier end) or -1,
+                    L.footstep_range(v and math.sqrt(v.X * v.X + v.Y * v.Y) / CM or 0, cfg, safe(function() return fc.VolumeMultiplier end)))
+                e.tr = { at = now, steps = 0, p = e.pos, polls = 0, on = on }
+            end
+            e.next = now + 0.05
+        end
         local d = dist(e.pos, head)
         local far = math.max(cfg.noise_range_meters, cfg.gunfire and e.kind == "mimic" and cfg.gunfire_range_meters or 0, e.kind == "boss" and cfg.boss_range_meters or 0)
         if d > far then e.move.at, e.gun.ammo, e.next = nil, nil, later(now, d, far, 20, 2); return end
@@ -198,8 +216,28 @@ return function(M)
             return
         end
         if d > cfg.noise_range_meters then e.move.at = nil; return end
-        local speed = L.mover(e.move, now, e.pos)
-        if cfg.noise_footsteps and d <= L.footstep_range(speed, cfg) then heard(e, speed >= L.RUN and "running" or "footsteps") end
+        -- The game's own velocity, at once; sampling places took two polls and 0.35 s
+        -- after an enemy came into range before its steps could count.
+        local v = safe(function() return a:GetVelocity() end)
+        local speed = v and math.sqrt(v.X * v.X + v.Y * v.Y) / CM or L.mover(e.move, now, e.pos)
+        local fc = e.kind == "mimic" and safe(function() return a.FootstepsSoundComponent end) or nil
+        local loud = valid(fc) and safe(function() return fc.VolumeMultiplier end) or nil
+        if M.trace and now >= (e.trace_at or 0) then -- dev: why an enemy gives a cue or not
+            e.trace_at = now + 1
+            local b, flat = L.bearing(head, e.pos)
+            M.log("trace %s #%d: %.1f m, speed %.2f m/s, volume %s (footsteps to %.0f m), %s, voice %s, playing [%s]", e.name, e.seq, d, speed,
+                tostring(loud), L.footstep_range(speed, cfg, loud), L.in_view(b, flat, cfg.view_angle) and "in view" or "out of view", tostring(e.voice.info),
+                table.concat((function()
+                    local t = {}
+                    for _, c in ipairs(M.components(a, "/Script/Engine.AudioComponent")) do
+                        if playing(c) then t[#t + 1] = c:GetFName():ToString() .. "=" .. tostring(safe(function() return c.Sound:GetFName():ToString() end)) end
+                    end
+                    return t
+                end)(), ", "))
+        end
+        if cfg.noise_footsteps and d <= L.footstep_range(speed, cfg, loud) then
+            heard(e, speed >= L.RUN and "running" or (loud and loud < 0.75 or speed < L.WALK) and "quiet steps" or "footsteps")
+        end
         if cfg.noise_voices then voice(e, now) end
         if cfg.noise_idle and e.kind == "fragment" and playing(a.Audio_Idle) then
             e.idle.range = e.idle.range or carries(a.Audio_Idle) or cfg.noise_walk_meters

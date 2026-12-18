@@ -255,10 +255,19 @@ function L.mover(m, now, p)
     end
     return m.speed
 end
-function L.footstep_range(speed, cfg)
+-- How far an enemy's steps carry. `loud` is the game's own footstep volume where it has
+-- one (mimics: 0.35 creeping, 0.5 slow, 1 walking, 1.5 running, measured 2026-12-17).
+-- Below walking pace nothing used to count, and a creeping mimic gave no cue at all
+-- though the game plays its quiet steps (the user, 2026-12-17): quiet steps carry
+-- QUIET metres at least.
+L.CREEP, L.QUIET = 0.1, 5
+function L.footstep_range(speed, cfg, loud)
+    if speed < L.CREEP then return 0 end
+    local walk = math.min(cfg.noise_walk_meters, cfg.noise_range_meters)
     if speed >= L.RUN then return cfg.noise_range_meters end
-    if speed >= L.WALK then return math.min(cfg.noise_walk_meters, cfg.noise_range_meters) end
-    return 0
+    if loud then return math.min(cfg.noise_range_meters, math.max(L.QUIET, walk * loud)) end
+    if speed >= L.WALK then return walk end
+    return math.min(walk, L.QUIET)
 end
 
 -- A component that plays short sounds. While one plays it is evidence; one that claims to

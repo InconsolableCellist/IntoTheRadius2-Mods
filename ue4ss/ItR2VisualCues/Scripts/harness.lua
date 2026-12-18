@@ -28,6 +28,7 @@ for line in io.lines(M.HARNESS_FILE) do
 end
 local t0 = os.clock()
 local began = t0
+M.trace = cfg.trace == "1"
 local REPORT, QUIT = tonumber(cfg.report or "5") or 5, tonumber(cfg.quit_after or "0") or 0
 
 -- Every cue, with distance and direction; every signal the first five times.
