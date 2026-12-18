@@ -528,10 +528,51 @@ local function helmet_follow(rec, on)
     -- the game's head as it would be on the avatar: its turn, the avatar's head position
     local g_on_a = { Rotation = g.Rotation, Translation = a.Translation, Scale3D = { X = 1, Y = 1, Z = 1 } }
     local rel_a = kml:MakeRelativeTransform(kml:ComposeTransforms(rel_g, g_on_a), a)
-    rec.helmet = { parent = parent, rel = hs:GetRelativeTransform() }
+    rec.helmet = { parent = parent, rel = hs:GetRelativeTransform(), rel_a = rel_a, fixes = 0 }
     if not hs:K2_AttachToComponent(rec.comp, FName("Head"), 2, 2, 2, false) then rec.helmet = nil; return end
     hs:K2_SetRelativeTransform(rel_a, false, {}, true)
     vlog("helmet slot of %s on the avatar's head", rec.player or "a player")
+end
+
+-- Per frame: the game (replication, or the helmet going on or off) can put the slot back
+-- on the camera; then the helmet moved with the camera again, most when turning around
+-- (the user, 2026-12-17, after the first fix). It is put back on the head, and the first
+-- times are logged with where it was. Every 2 s the helmet itself is measured against
+-- the avatar's head; drift over 1.5 cm or 4 degrees is logged (at most once a minute).
+local function helmet_keep(rec, frame)
+    local h = rec.helmet
+    if not h or not rec.shown then return end
+    local hs = safe(function() return rec.pawn.HeadSlotSocket end)
+    if not valid(hs) or not valid(rec.comp) then return end
+    local par = hs:GetAttachParent()
+    local sock = safe(function() return hs:GetAttachSocketName():ToString() end)
+    if not (valid(par) and par:GetFName():ToString() == rec.comp:GetFName():ToString() and sock == "Head") then
+        h.fixes = h.fixes + 1
+        if h.fixes <= 5 or h.fixes % 100 == 0 then
+            log("helmet slot of %s was moved to %s (%s), back on the avatar's head (%d times)", rec.player or "a player",
+                tostring(safe(function() return par:GetFName():ToString() end)), tostring(sock), h.fixes)
+        end
+        if valid(par) then h.parent = par end
+        if not hs:K2_AttachToComponent(rec.comp, FName("Head"), 2, 2, 2, false) then return end
+        hs:K2_SetRelativeTransform(h.rel_a, false, {}, true)
+    end
+    if frame % 60 ~= 0 then return end
+    local item = safe(function() return rec.pawn.BPC_Head_Slot.HolsteredActor end)
+    if not valid(item) then h.item = nil; return end
+    local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+    local r = kml:MakeRelativeTransform(item:GetTransform(), rec.comp:GetSocketTransform(FName("Head"), 0))
+    local t, q = r.Translation, kml:Quat_Rotator(r.Rotation)
+    if not h.item or h.item.name ~= item:GetFName():ToString() then
+        h.item = { name = item:GetFName():ToString(), t = t, q = { q.Pitch, q.Yaw, q.Roll }, logged = -1e9 }
+        return
+    end
+    local d = math.sqrt((t.X - h.item.t.X) ^ 2 + (t.Y - h.item.t.Y) ^ 2 + (t.Z - h.item.t.Z) ^ 2)
+    local a = 0
+    for i, v in ipairs({ q.Pitch, q.Yaw, q.Roll }) do a = math.max(a, math.abs((v - h.item.q[i] + 180) % 360 - 180)) end
+    if (d > 1.5 or a > 4) and frame - h.item.logged > 3600 then
+        h.item.logged = frame
+        log("helmet of %s drifted %.1f cm, %.0f deg on the avatar's head (slot fixed %d times)", rec.player or "a player", d, a, h.fixes)
+    end
 end
 
 -- After a level loads the game sets up the gloves' materials (and so their sections) after the
@@ -818,6 +859,9 @@ local function arms()
             end
             local ok, e = pcall(legs, rec, c, o, ax, insts)
             if not ok and not rec.leg_err then rec.leg_err = true; log("legs: %s", tostring(e)) end
+            rec.frame = (rec.frame or 0) + 1
+            ok, e = pcall(helmet_keep, rec, rec.frame)
+            if not ok and not rec.helm_err then rec.helm_err = true; log("helmet: %s", tostring(e)) end
             local hl = anchor and hand_offset(rec, c, ax, "l") or zero
             local hr = anchor and hand_offset(rec, c, ax, "r") or zero
             for _, t in ipairs({ c, rec.fp }) do

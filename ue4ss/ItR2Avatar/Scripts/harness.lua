@@ -849,6 +849,9 @@ end
 local neck = {}
 local NECK_POSES = { { "ahead", 0, 0, 0 }, { "left 60", 0, -60, 0 }, { "right 60", 0, 60, 0 }, { "down 50", -50, 0, 0 },
     { "up 30", 30, 0, 0 }, { "tilt 25", 0, 0, 25 }, { "down-left", -40, -45, 0 }, { "low 140", 0, 0, 0, 140 }, { "low 120", 0, 0, 0, 120 } }
+if cfg.turn_test == "1" then -- turning around: the head yaws 180 degrees in 1.5 s, the game's body follows
+    table.insert(NECK_POSES, 2, { "turn", 0, 0, 0, nil, 180 })
+end
 local function quat_fwd(c, n) -- a bone's axes in world space
     local t = c:GetSocketTransform(FName(n), 0)
     local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
@@ -983,7 +986,24 @@ local function neck_tick()
     if not q then log("necktest done"); neck.on = false; neck.done = true; console("quit"); return end
     local cam = comp_named(pawn, "VR Replicated Camera")
     local rl = cam.RelativeLocation
-    safe(function() cam:K2_SetRelativeRotation({ Pitch = q[2], Yaw = q[3], Roll = q[4] }, false, {}, true) end)
+    local yaw = q[3]
+    if q[6] then yaw = q[6] * math.min(1, (t - neck.t) / 1.5) end
+    safe(function() cam:K2_SetRelativeRotation({ Pitch = q[2], Yaw = yaw, Roll = q[4] }, false, {}, true) end)
+    if q[6] and cfg.helmet_test == "1" then -- the helmet against the avatar's head, every frame of the turn
+        local rec = APPLIED[pawn:GetFullName()]
+        local item = safe(function() return pawn.BPC_Head_Slot.HolsteredActor end)
+        if rec and valid(item) and valid(rec.comp) then
+            local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+            local r = kml:MakeRelativeTransform(item:GetTransform(), rec.comp:GetSocketTransform(FName("Head"), 0))
+            local rq = kml:Quat_Rotator(r.Rotation)
+            neck.hmin = neck.hmin or {}
+            local v = { r.Translation.X, r.Translation.Y, r.Translation.Z, rq.Pitch, rq.Yaw, rq.Roll }
+            for i = 1, 6 do
+                local m = neck.hmin[i] or { v[i], v[i] }
+                neck.hmin[i] = { math.min(m[1], v[i]), math.max(m[2], v[i]) }
+            end
+        end
+    end
     if q[5] then
         local up = pawn:K2_GetActorLocation().Z + q[5] - cam:K2_GetComponentLocation().Z
         safe(function() cam:K2_SetRelativeLocation({ X = rl.X, Y = rl.Y, Z = rl.Z + up }, false, {}, true) end)
@@ -991,6 +1011,12 @@ local function neck_tick()
     end
     arm_static(ARM_POSES[3])
     if t - neck.t > 2.5 then
+        if neck.hmin then
+            local w = {}
+            for i = 1, 6 do w[i] = neck.hmin[i][2] - neck.hmin[i][1] end
+            log("helmet during the turn: moved on the avatar's head by %.1f %.1f %.1f cm, %.0f %.0f %.0f deg (range)", w[1], w[2], w[3], w[4], w[5], w[6])
+            neck.hmin = nil
+        end
         neck_report(q[1])
         local rec = APPLIED[pawn:GetFullName()]
         if cfg.neck_shots == "1" then
@@ -1395,6 +1421,50 @@ if cfg.netscript == "1" then
         { tonumber(cfg.net_f2 or "56"), "F2 (host)", function() M.on_f2() end },
         { tonumber(cfg.net_quit or "95"), "quit", function() console("quit") end },
     }
+    if cfg.net_helmet and not CLIENT then -- the host puts a helmet on, then turns around and around
+        table.insert(steps, { tonumber(cfg.net_helmet), "helmet on (host)", function()
+            local pl = pawn:K2_GetActorLocation()
+            get_asset("/Game/ITR2/BPs/Items/Equipment/Helmets/BP_Helmet_SSH_94.BP_Helmet_SSH_94")
+            local h = spawn(pawn, "/Game/ITR2/BPs/Items/Equipment/Helmets/BP_Helmet_SSH_94.BP_Helmet_SSH_94_C", { X = pl.X, Y = pl.Y, Z = pl.Z + 180 }, 0)
+            pawn.BPC_Head_Slot:InstantHolsterActor(h, {})
+        end })
+    end
+    local helm = {} -- client: the host's helmet against the host's avatar head, range over the turns
+    local function helmet_watch(t)
+        local t0 = tonumber(cfg.net_turn or "")
+        if not t0 or t < t0 then return end
+        if not CLIENT then
+            if t < t0 + tonumber(cfg.net_turn_for or "24") then -- yaw steps of 45 degrees every second
+                local cam = comp_named(pawn, "VR Replicated Camera")
+                cam:K2_SetRelativeRotation({ Pitch = 0, Yaw = ((t - t0) * 45) % 360, Roll = 0 }, false, {}, true)
+            end
+            return
+        end
+        if t > tonumber(cfg.net_quit or "75") - 3 then
+            if not helm.logged and helm.n then
+                helm.logged = true
+                local w = {}
+                for i = 1, 6 do w[i] = helm[i][2] - helm[i][1] end
+                log("netscript helmet of the host over %d s of turning: moved on the avatar's head by %.1f %.1f %.1f cm, %.0f %.0f %.0f deg (range); slot put back %d times",
+                    helm.n, w[1], w[2], w[3], w[4], w[5], w[6], helm.fixes or 0)
+            end
+            return
+        end
+        for _, rec in pairs(APPLIED) do
+            if not rec.is_local and not rec.none and valid(rec.comp) then
+                local item = safe(function() return rec.pawn.BPC_Head_Slot.HolsteredActor end)
+                if valid(item) then
+                    local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+                    local r = kml:MakeRelativeTransform(item:GetTransform(), rec.comp:GetSocketTransform(FName("Head"), 0))
+                    local q = kml:Quat_Rotator(r.Rotation)
+                    local v = { r.Translation.X, r.Translation.Y, r.Translation.Z, q.Pitch, q.Yaw, q.Roll }
+                    for i = 1, 6 do local m = helm[i] or { v[i], v[i] }; helm[i] = { math.min(m[1], v[i]), math.max(m[2], v[i]) } end
+                    helm.n = (helm.n or 0) + 1
+                    helm.fixes = rec.helmet and rec.helmet.fixes or -1
+                end
+            end
+        end
+    end
     LoopAsync(1000, function()
         ExecuteInGameThread(function()
             if state.phase ~= "run" then return end
@@ -1412,6 +1482,8 @@ if cfg.netscript == "1" then
                 end
             end
             for _, st in ipairs(steps) do at(st[1], st[2], st[3]) end
+            local ok, e = pcall(helmet_watch, t)
+            if not ok and not helm.err then helm.err = true; log("netscript helmet: %s", tostring(e)) end
         end)
         return false
     end)
