@@ -243,12 +243,16 @@ return function(M)
             e.idle.range = e.idle.range or carries(a.Audio_Idle) or cfg.noise_walk_meters
             if d <= e.idle.range then heard(e, "idle sound", e.idle.range) end
         end
-        -- Short sounds attached to it (native anim notifies and the like), once a second.
-        if cfg.noise_voices and now >= (e.scan_at or 0) then
-            e.scan_at = now + 1
-            for _, c in ipairs(M.components(a, "/Script/Engine.AudioComponent")) do
-                local name = c:GetFName():ToString()
-                if not LOOPS[name] then
+        -- Short sounds attached to it (native anim notifies and the like), every poll; the
+        -- list of its sound components is asked for every 3 s. (Once a second missed short
+        -- sounds or showed them up to a second late, 2026-12-17.)
+        if cfg.noise_voices then
+            if not e.comps or now >= (e.comps_at or 0) then
+                e.comps, e.comps_at = M.components(a, "/Script/Engine.AudioComponent"), now + 3
+            end
+            for _, c in ipairs(e.comps) do
+                local name = valid(c) and c:GetFName():ToString() or nil
+                if name and not LOOPS[name] then
                     local o = e.extra[name] or {}
                     e.extra[name] = o
                     -- The footstep player may run all the time; movement decides about steps.
