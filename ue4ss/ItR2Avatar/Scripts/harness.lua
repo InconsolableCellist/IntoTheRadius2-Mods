@@ -1472,6 +1472,13 @@ LoopInGameThreadWithDelay(1000, function()
         ExecuteInGameThread(function() console("quit") end)
         return true
     end
+    -- travel_at=<s> travel_map=<map>: a level change while the avatars run (the game crashed
+    -- going through the fog to a new level, 2026-12-17).
+    if cfg.travel_at and not state.travelled and t >= (tonumber(cfg.travel_at) or 1e9) then
+        state.travelled = true
+        log("travelling to %s", cfg.travel_map or "?")
+        ExecuteInGameThread(function() console("open " .. (cfg.travel_map or "")) end)
+    end
     if QUIT_AFTER > 0 and t >= QUIT_AFTER and not state.quitting then
         state.quitting = true
         log("quit_after reached")

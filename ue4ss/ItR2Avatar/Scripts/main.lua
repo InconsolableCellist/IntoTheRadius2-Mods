@@ -349,6 +349,9 @@ local function comp_named(actor, name)
     local key = actor:GetFullName()
     if not comp_cache[key] then comp_cache[key] = components_of(actor) end
     for _, c in ipairs(comp_cache[key]) do
+        -- A cached component can be gone while a pawn of the same name exists (a new level,
+        -- a respawn): then the actor is looked up again.
+        if not valid(c) then comp_cache[key] = nil; return comp_named(actor, name) end
         if c:GetFName():ToString() == name then return c end
     end
     for _, c in ipairs(components_of(actor, "/Script/Engine.ActorComponent")) do
@@ -903,7 +906,20 @@ end
 -- pose). Blendshapes cannot show: the game's skin material is not built for morph targets.
 -- Voice: whether the player is talking (the game's voice chat sends or relays their voice).
 ---------------------------------------------------------------------------------------------
-local FACE = { talk = {}, logged = 0 }
+local FACE = { mic_t = {}, owners = {}, owners_at = -1e9, logged = 0 }
+
+-- Microphone address -> the full name of the pawn it belongs to, looked up every 3 s.
+local function mic_owners(now)
+    if now - FACE.owners_at < 3 then return end
+    FACE.owners_at, FACE.owners = now, {}
+    for _, m in ipairs(safe(function() return FindAllOf("MicrophoneSpeakComponent") end) or {}) do
+        if valid(m) then
+            local o = safe(function() return m:GetOwner() end)
+            local pawn = valid(o) and (safe(function() return o:K2_GetPawn() end) or o) or nil
+            if valid(pawn) then FACE.owners[m:GetAddress()] = pawn:GetFullName() end
+        end
+    end
+end
 local JAW_DEG = tonumber(cfg and cfg.jaw_deg or nil) or 16   -- fully open
 local JAW_SIGN = 1
 local EYE_YAW, EYE_PITCH = 28, 18                           -- how far eyes turn from the face
@@ -921,19 +937,21 @@ local function face_hooks(now)
     FACE.hook_retry, FACE.hook_tries = now + 10, (FACE.hook_tries or 0) + 1
     local base = "/Script/IntoTheRadius2.MicrophoneSpeakComponent:"
     if not FACE.tx_hook then
+        -- The hooks only note the microphone's address and the time: the game crashed inside
+        -- UE4SS going through the fog to a new level with face on (2026-12-17, 19:56), and
+        -- a hook calling into objects being torn down is the likeliest cause. Which pawn a
+        -- microphone belongs to is found in the frame code (mic_owners).
         FACE.tx_hook = pcall(RegisterHook, base .. "Server_TransmitVoiceData", function(self)
-            local o = safe(function() return self:get():GetOwner() end)
-            local pawn = valid(o) and (safe(function() return o:K2_GetPawn() end) or o) or nil
-            if valid(pawn) then FACE.talk[pawn:GetFullName()] = os.clock() end
-            if FACE.logged < 3 then FACE.logged = FACE.logged + 1; log("face: voice sent by %s", valid(pawn) and pawn:GetFName():ToString() or "?") end
+            if S.face == "off" then return end
+            local ok, a = pcall(function() return self:get():GetAddress() end)
+            if ok and a and a ~= 0 then FACE.mic_t[a] = os.clock() end
         end)
     end
     if not FACE.relay_hook then
         FACE.relay_hook = pcall(RegisterHook, base .. "Client_ReceiveVoiceFromServer", function(self, src)
-            local s = src:get()
-            local o = valid(s) and safe(function() return s:GetOwner() end)
-            local pawn = valid(o) and (safe(function() return o:K2_GetPawn() end) or o) or nil
-            if valid(pawn) then FACE.talk[pawn:GetFullName()] = os.clock() end
+            if S.face == "off" then return end
+            local ok, a = pcall(function() return src:get():GetAddress() end)
+            if ok and a and a ~= 0 then FACE.mic_t[a] = os.clock() end
         end)
     end
     if FACE.tx_hook and FACE.relay_hook then log("face: voice hooks in (try %d)", FACE.hook_tries)
@@ -943,7 +961,12 @@ end
 -- How open the jaw should be now (0..1) for this player.
 local function jaw_target(rec, now)
     if cfg and cfg.jaw_open then return tonumber(cfg.jaw_open) or 0 end -- the harness sets it
-    local at = FACE.talk[rec.pawn:GetFullName()]
+    mic_owners(now)
+    local me, at = rec.pawn:GetFullName(), nil
+    for a, t in pairs(FACE.mic_t) do
+        if FACE.owners[a] == me and (not at or t > at) then at = t end
+    end
+    if at and FACE.logged < 3 then FACE.logged = FACE.logged + 1; log("face: %s is talking", rec.player or "a player") end
     if not at or now - at > 0.3 then return 0 end
     -- Only that they talk is known: a syllable-like opening, about 4 to 6 a second.
     return 0.3 + 0.35 * math.abs(math.sin(now * 13 + (rec.frame or 0) % 7 * 0.3)) * (0.6 + 0.4 * math.abs(math.sin(now * 3.1)))
@@ -972,10 +995,17 @@ local function eye_target(rec, eye, fwd)
 end
 
 local function face(rec, c, inst, now, dt)
-    if S.face == "off" then return end
+    if S.face == "off" or not valid(rec.pawn) or not valid(c) then return end
     face_hooks(now)
     rec.face = rec.face or { jaw = 0, yaw = 0, pitch = 0, gyaw = 0, gpitch = 0, next_glance = 0, look_at = nil, look_until = 0 }
     local f = rec.face
+    if cfg and cfg.voice_test and FACE.tx_hook and now > (FACE.vt or 0) then
+        -- The harness sends voice by hand: the hooks run as they would for a real microphone.
+        FACE.vt = now + 1
+        local mic = FindFirstOf("MicrophoneSpeakComponent")
+        log("face test: sending voice from %s", valid(mic) and mic:GetFullName() or "nothing")
+        if valid(mic) then mic:Server_TransmitVoiceData({ 1, 2, 3, 4 }, 4, {}) end
+    end
     local cam = comp_named(rec.pawn, "VR Replicated Camera")
     if not cam then return end
     local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
