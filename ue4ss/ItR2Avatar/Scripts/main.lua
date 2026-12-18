@@ -502,61 +502,98 @@ local function patch_follow(rec, on)
     rec.patch = true
 end
 
--- The helmet hangs on HeadSlotSocket, which the game attaches to the VR camera: on another
--- player's avatar, whose head is 6 cm lower and turns a little differently, it slid around
--- (the user, 2026-12-17). For other players it is put on the avatar's Head bone, with the
--- offset and turn it has from the game's head. Your own stays on your camera, so you reach
--- for it where your head really is.
-local function helmet_follow(rec, on)
-    local hs = safe(function() return rec.pawn.HeadSlotSocket end)
-    if not valid(hs) then return end
-    if not on then
-        if not rec.helmet then return end
-        hs:K2_AttachToComponent(rec.helmet.parent, FName("None"), 0, 0, 0, false)
-        hs:K2_SetRelativeTransform(rec.helmet.rel, false, {}, true)
-        rec.helmet = nil
-        return
+-- Things worn on the head hang on scene components the game attaches to the VR camera:
+-- the helmet on HeadSlotSocket, a cigarette on MouthSlotSocket. On another player's
+-- avatar, whose head is 6 cm lower and turns a little differently, the helmet slid
+-- around and the cigarette sat inside the muzzle (the user, 2026-12-17). For other
+-- players each slot goes on an avatar bone: the helmet on Head, keeping its offset and
+-- turn from the game's head; the mouth on the tongue's tip (just inside the mouth),
+-- turned as the game's mouth slot is. Your own stay on your camera, so you reach for
+-- them where your head really is.
+local SLOTS = {
+    { key = "helmet", field = "HeadSlotSocket", bones = { "Head" } },
+    -- tip: on the bone, moved this far (cm) along the slot's forward: Tongue3 is deep in a
+    -- muzzle, and a cigarette there was hidden inside it (measured 2026-12-17)
+    { key = "mouth", field = "MouthSlotSocket", bones = { "Tongue3", "Tongue2", "Tongue1", "Jaw" }, tip = 6 },
+}
+
+local function slot_bone(rec, sl)
+    for _, b in ipairs(sl.bones) do
+        if rec.comp:DoesSocketExist(FName(b)) then return b end
     end
-    if rec.helmet or (rec.is_local and cfg.helmet_local ~= "1") or not valid(rec.comp) or not valid(rec.body) then return end
-    local parent = hs:GetAttachParent()
-    if not valid(parent) then return end
-    local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
-    local g = rec.body:GetSocketTransform(FName("head"), 0)
-    local a = rec.comp:GetSocketTransform(FName("Head"), 0)
-    local sw = hs:K2_GetComponentToWorld()
-    local rel_g = kml:MakeRelativeTransform(sw, g)
-    -- the game's head as it would be on the avatar: its turn, the avatar's head position
-    local g_on_a = { Rotation = g.Rotation, Translation = a.Translation, Scale3D = { X = 1, Y = 1, Z = 1 } }
-    local rel_a = kml:MakeRelativeTransform(kml:ComposeTransforms(rel_g, g_on_a), a)
-    rec.helmet = { parent = parent, rel = hs:GetRelativeTransform(), rel_a = rel_a, fixes = 0 }
-    if not hs:K2_AttachToComponent(rec.comp, FName("Head"), 2, 2, 2, false) then rec.helmet = nil; return end
-    hs:K2_SetRelativeTransform(rel_a, false, {}, true)
-    vlog("helmet slot of %s on the avatar's head", rec.player or "a player")
 end
 
--- Per frame: the game (replication, or the helmet going on or off) can put the slot back
--- on the camera; then the helmet moved with the camera again, most when turning around
--- (the user, 2026-12-17, after the first fix). It is put back on the head, and the first
--- times are logged with where it was. Every 2 s the helmet itself is measured against
--- the avatar's head; drift over 1.5 cm or 4 degrees is logged (at most once a minute).
-local function helmet_keep(rec, frame)
-    local h = rec.helmet
-    if not h or not rec.shown then return end
-    local hs = safe(function() return rec.pawn.HeadSlotSocket end)
-    if not valid(hs) or not valid(rec.comp) then return end
-    local par = hs:GetAttachParent()
-    local sock = safe(function() return hs:GetAttachSocketName():ToString() end)
-    if not (valid(par) and par:GetFName():ToString() == rec.comp:GetFName():ToString() and sock == "Head") then
-        h.fixes = h.fixes + 1
-        if h.fixes <= 5 or h.fixes % 100 == 0 then
-            log("helmet slot of %s was moved to %s (%s), back on the avatar's head (%d times)", rec.player or "a player",
-                tostring(safe(function() return par:GetFName():ToString() end)), tostring(sock), h.fixes)
-        end
-        if valid(par) then h.parent = par end
-        if not hs:K2_AttachToComponent(rec.comp, FName("Head"), 2, 2, 2, false) then return end
-        hs:K2_SetRelativeTransform(h.rel_a, false, {}, true)
+local function slot_follow(rec, on)
+    rec.slots = rec.slots or {}
+    for _, sl in ipairs(SLOTS) do
+        local ok, e = pcall(function()
+            local hs = safe(function() return rec.pawn[sl.field] end)
+            if not valid(hs) then return end
+            local st = rec.slots[sl.key]
+            if not on then
+                if not st then return end
+                hs:K2_AttachToComponent(st.parent, FName("None"), 0, 0, 0, false)
+                hs:K2_SetRelativeTransform(st.rel, false, {}, true)
+                rec.slots[sl.key] = nil
+                return
+            end
+            if st or (rec.is_local and cfg[sl.key .. "_local"] ~= "1") or not valid(rec.comp) or not valid(rec.body) then return end
+            local bn = slot_bone(rec, sl)
+            if not bn then vlog("%s slot: the avatar has none of %s", sl.key, table.concat(sl.bones, ", ")); return end
+            local parent = hs:GetAttachParent()
+            if not valid(parent) then return end
+            local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+            local g = rec.body:GetSocketTransform(FName("head"), 0)
+            local a = rec.comp:GetSocketTransform(FName("Head"), 0)
+            local rel_g = kml:MakeRelativeTransform(hs:K2_GetComponentToWorld(), g)
+            -- the game's head as it would be on the avatar: its turn, the avatar's head position
+            local g_on_a = { Rotation = g.Rotation, Translation = a.Translation, Scale3D = { X = 1, Y = 1, Z = 1 } }
+            local w = kml:ComposeTransforms(rel_g, g_on_a)
+            local bt = rec.comp:GetSocketTransform(FName(bn), 0)
+            if sl.tip then
+                local fw = kml:TransformDirection(w, { X = 1, Y = 0, Z = 0 })
+                local tip = tonumber(cfg[sl.key .. "_forward"] or "") or sl.tip
+                local p = bt.Translation
+                w = { Rotation = w.Rotation, Translation = { X = p.X + fw.X * tip, Y = p.Y + fw.Y * tip, Z = p.Z + fw.Z * tip }, Scale3D = w.Scale3D }
+            end
+            local rel = kml:MakeRelativeTransform(w, bt)
+            rec.slots[sl.key] = { parent = parent, rel = hs:GetRelativeTransform(), rel_a = rel, bone = bn, fixes = 0 }
+            if not hs:K2_AttachToComponent(rec.comp, FName(bn), 2, 2, 2, false) then rec.slots[sl.key] = nil; return end
+            hs:K2_SetRelativeTransform(rel, false, {}, true)
+            vlog("%s slot of %s on the avatar's %s", sl.key, rec.player or "a player", bn)
+        end)
+        if not ok then log("%s slot: %s", sl.key, tostring(e)) end
     end
-    if frame % 60 ~= 0 then return end
+end
+
+-- Per frame: the game (replication, or an item going on or off) can put a slot back on
+-- the camera; then the helmet moved with the camera again, most when turning around
+-- (the user, 2026-12-17, after the first fix). It is put back on the avatar's bone, and
+-- the first times are logged with where it was. Every 2 s the helmet itself is measured
+-- against the avatar's head; drift over 1.5 cm or 4 degrees is logged (once a minute).
+local function slots_keep(rec, frame)
+    if not rec.slots or not rec.shown or not valid(rec.comp) then return end
+    for _, sl in ipairs(SLOTS) do
+        local st = rec.slots[sl.key]
+        local hs = st and safe(function() return rec.pawn[sl.field] end)
+        if valid(hs) then
+            local par = hs:GetAttachParent()
+            local sock = safe(function() return hs:GetAttachSocketName():ToString() end)
+            if not (valid(par) and par:GetFName():ToString() == rec.comp:GetFName():ToString() and sock == st.bone) then
+                st.fixes = st.fixes + 1
+                if st.fixes <= 5 or st.fixes % 100 == 0 then
+                    log("%s slot of %s was moved to %s (%s), back on the avatar's %s (%d times)", sl.key, rec.player or "a player",
+                        tostring(safe(function() return par:GetFName():ToString() end)), tostring(sock), st.bone, st.fixes)
+                end
+                if valid(par) then st.parent = par end
+                if hs:K2_AttachToComponent(rec.comp, FName(st.bone), 2, 2, 2, false) then
+                    hs:K2_SetRelativeTransform(st.rel_a, false, {}, true)
+                end
+            end
+        end
+    end
+    local h = rec.slots.helmet
+    if not h or frame % 60 ~= 0 then return end
     local item = safe(function() return rec.pawn.BPC_Head_Slot.HolsteredActor end)
     if not valid(item) then h.item = nil; return end
     local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
@@ -567,11 +604,11 @@ local function helmet_keep(rec, frame)
         return
     end
     local d = math.sqrt((t.X - h.item.t.X) ^ 2 + (t.Y - h.item.t.Y) ^ 2 + (t.Z - h.item.t.Z) ^ 2)
-    local a = 0
-    for i, v in ipairs({ q.Pitch, q.Yaw, q.Roll }) do a = math.max(a, math.abs((v - h.item.q[i] + 180) % 360 - 180)) end
-    if (d > 1.5 or a > 4) and frame - h.item.logged > 3600 then
+    local ang = 0
+    for i, v in ipairs({ q.Pitch, q.Yaw, q.Roll }) do ang = math.max(ang, math.abs((v - h.item.q[i] + 180) % 360 - 180)) end
+    if (d > 1.5 or ang > 4) and frame - h.item.logged > 3600 then
         h.item.logged = frame
-        log("helmet of %s drifted %.1f cm, %.0f deg on the avatar's head (slot fixed %d times)", rec.player or "a player", d, a, h.fixes)
+        log("helmet of %s drifted %.1f cm, %.0f deg on the avatar's head (slot fixed %d times)", rec.player or "a player", d, ang, h.fixes)
     end
 end
 
@@ -602,7 +639,7 @@ local function show(rec, on)
     set_body_drawn(rec, not on)
     if S.watch_follow ~= "off" then watch_follow(rec, on) end
     if on then local ok, e = pcall(patch_follow, rec, true); if not ok then log("arm patch: %s", tostring(e)) end end
-    local ok, e = pcall(helmet_follow, rec, on and S.helmet_follow ~= "off"); if not ok then log("helmet: %s", tostring(e)) end
+    slot_follow(rec, on and S.helmet_follow ~= "off")
 end
 
 local function take_off(key, why)
@@ -860,8 +897,8 @@ local function arms()
             local ok, e = pcall(legs, rec, c, o, ax, insts)
             if not ok and not rec.leg_err then rec.leg_err = true; log("legs: %s", tostring(e)) end
             rec.frame = (rec.frame or 0) + 1
-            ok, e = pcall(helmet_keep, rec, rec.frame)
-            if not ok and not rec.helm_err then rec.helm_err = true; log("helmet: %s", tostring(e)) end
+            ok, e = pcall(slots_keep, rec, rec.frame)
+            if not ok and not rec.helm_err then rec.helm_err = true; log("slots: %s", tostring(e)) end
             local hl = anchor and hand_offset(rec, c, ax, "l") or zero
             local hr = anchor and hand_offset(rec, c, ax, "r") or zero
             for _, t in ipairs({ c, rec.fp }) do

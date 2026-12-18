@@ -1026,6 +1026,33 @@ local function neck_tick()
             if valid(rec.fp) then rec.fp:SetVisibility(false, false) end
             pcall(capture, string.format("%s-neck-%s-front.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X + f.X * 90, Y = h.Y + f.Y * 90, Z = h.Z + 5 }, y + 180, -3, pawn)
             pcall(capture, string.format("%s-neck-%s-side.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X - f.Y * 90, Y = h.Y + f.X * 90, Z = h.Z + 5 }, y - 90, -3, pawn)
+            if cfg.cig_test == "1" then -- the muzzle from the side and from the front-left, everything drawn
+                pcall(capture, string.format("%s-neck-%s-cig.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X - f.Y * 45, Y = h.Y + f.X * 45, Z = h.Z + 2 }, y - 90, -3, nil)
+                pcall(capture, string.format("%s-neck-%s-cigf.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X + f.X * 40 - f.Y * 25, Y = h.Y + f.Y * 40 + f.X * 25, Z = h.Z + 2 }, y + 180 + 32, -3, nil)
+                local cg = safe(function() return pawn.BPC_AS_Mouth.AttachedActor end)
+                if q[1] == "ahead" then
+                    local function chain(c)
+                        local out = {}
+                        for _ = 1, 5 do
+                            if not valid(c) then break end
+                            out[#out + 1] = c:GetFName():ToString() .. "@" .. tostring(safe(function() return c:GetAttachSocketName():ToString() end))
+                            c = c:GetAttachParent()
+                        end
+                        return table.concat(out, " < ")
+                    end
+                    log("cigarette chain: %s", valid(cg) and chain(cg:K2_GetRootComponent()) or "none")
+                    log("mouth slot chain: %s", chain(safe(function() return pawn.MouthSlotSocket end)))
+                    log("avatar has Tongue3 %s Jaw %s", tostring(rec.comp:DoesSocketExist(FName("Tongue3"))), tostring(rec.comp:DoesSocketExist(FName("Jaw"))))
+                end
+                if valid(cg) then
+                    local cl = cg:K2_GetActorLocation()
+                    local t3 = valid(rec.comp) and rec.comp:DoesSocketExist(FName("Tongue3")) and bone(rec.comp, "Tongue3") or h
+                    local d = vsub(cl, t3)
+                    log("cigarette %s: %.1f cm from the tongue tip (fwd %+.1f up %+.1f)", q[1], math.sqrt(vdot(d, d)), vdot(d, f), d.Z)
+                else
+                    log("cigarette %s: none in the mouth slot", q[1])
+                end
+            end
             if cfg.helmet_test == "1" then -- the head from the side, everything drawn (the helmet is its own actor)
                 pcall(capture, string.format("%s-neck-%s-helmet.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X - f.Y * 70, Y = h.Y + f.X * 70, Z = h.Z + 8 }, y - 90, -5, nil)
             end
@@ -1209,6 +1236,24 @@ LoopInGameThreadWithDelay(1000, function()
                         return h
                     end)
                     log("helmet test: %s", ok and ("on, " .. tostring(e and e:GetFName():ToString())) or tostring(e))
+                end
+                if cfg.cig_test == "1" then -- a cigarette in the mouth slot
+                    local ok, e = pcall(function()
+                        local pl = pawn:K2_GetActorLocation()
+                        get_asset("/Game/ITR2/BPs/Items/Consumable/BP_Cig.BP_Cig")
+                        local c = spawn(pawn, "/Game/ITR2/BPs/Items/Consumable/BP_Cig.BP_Cig_C", { X = pl.X, Y = pl.Y, Z = pl.Z + 160 }, 0)
+                        local sl = pawn.BPC_AS_Mouth
+                        sl:SetAttachedActor(c)
+                        pcall(function() sl:UpdateSocketAttachment() end)
+                        local root = c:K2_GetRootComponent()
+                        if not valid(root:GetAttachParent()) then -- as the game does: on the slot's parent component
+                            pcall(function() root:SetSimulatePhysics(false) end)
+                            c:K2_AttachToComponent(pawn.Mouth_Slot_Parent, FName("None"), 2, 2, 2, false)
+                            log("cigarette test: attached by hand to Mouth_Slot_Parent")
+                        end
+                        return c
+                    end)
+                    log("cigarette test: %s", ok and ("in the mouth slot, " .. tostring(e and e:GetFName():ToString())) or tostring(e))
                 end
                 if tonumber(cfg.body_height or "") then -- a shorter or taller body, as the game's setting makes it
                     local ps = pawn.PlayerState
@@ -1460,7 +1505,7 @@ if cfg.netscript == "1" then
                     local v = { r.Translation.X, r.Translation.Y, r.Translation.Z, q.Pitch, q.Yaw, q.Roll }
                     for i = 1, 6 do local m = helm[i] or { v[i], v[i] }; helm[i] = { math.min(m[1], v[i]), math.max(m[2], v[i]) } end
                     helm.n = (helm.n or 0) + 1
-                    helm.fixes = rec.helmet and rec.helmet.fixes or -1
+                    helm.fixes = rec.slots and rec.slots.helmet and rec.slots.helmet.fixes or -1
                 end
             end
         end
