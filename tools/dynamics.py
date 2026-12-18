@@ -24,6 +24,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from navatar_to_gltf import read  # noqa: E402
 
 
+def ue_name(n):
+    """A bone name as the UE importer stores it: characters an object name may not hold become _
+    (Bone.001 -> Bone_001; the chains under such names were all skipped on 2026-12-17)."""
+    return "".join("_" if c in ' .,/:*?"<>|\'' else c for c in n)
+
+
 def glb_json(path):
     b = open(path, "rb").read()
     n = struct.unpack("<I", b[12:16])[0]
@@ -31,7 +37,7 @@ def glb_json(path):
 
 
 def chains(manifest, nav_nodes, glb):
-    names = [n.get("name", "") for n in glb["nodes"]]
+    names = [ue_name(n.get("name", "")) for n in glb["nodes"]]
     joints = set()
     for s in glb.get("skins", []):
         joints.update(s["joints"])
