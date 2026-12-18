@@ -1004,6 +1004,44 @@ local function neck_tick()
             end
         end
     end
+    if cfg.mat_probe == "1" and not neck.mat_probed then -- which loaded game materials are built for morph targets
+        neck.mat_probed = true
+        local n, hits = 0, {}
+        for _, m in ipairs(FindAllOf("Material") or {}) do
+            n = n + 1
+            local morph = safe(function() return m.bUsedWithMorphTargets end)
+            local skel = safe(function() return m.bUsedWithSkeletalMesh end)
+            if morph then hits[#hits + 1] = string.format("%s (skeletal %s, domain %s, blend %s)", m:GetFullName(), tostring(skel), tostring(safe(function() return m.MaterialDomain end)), tostring(safe(function() return m.BlendMode end))) end
+        end
+        log("material probe: %d materials loaded, %d built for morph targets", n, #hits)
+        local ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+        for _, cv in ipairs({ "r.SkinCache.CompileShaders", "r.SkinCache.Mode", "r.MorphTarget.Mode", "r.SkinCache.DefaultBehavior", "r.RayTracing", "r.Lumen.HardwareRayTracing" }) do
+            log("material probe: %s = %s", cv, tostring(safe(function() return ksl:GetConsoleVariableIntValue(cv) end)))
+        end
+        local nm = 0
+        for _, sk in ipairs(FindAllOf("SkeletalMesh") or {}) do
+            local cnt = safe(function() local a = sk.MorphTargets; return a and a:GetArrayNum() end) or 0
+            if cnt > 0 then
+                nm = nm + 1
+                local mats = {}
+                safe(function()
+                    local arr = sk.Materials
+                    for i = 1, arr:GetArrayNum() do
+                        local mi = arr[i].MaterialInterface
+                        if valid(mi) then
+                            local base = safe(function() return mi:GetBaseMaterial() end)
+                            mats[#mats + 1] = string.format("%s morph %s", valid(base) and base:GetFName():ToString() or "?", tostring(valid(base) and safe(function() return base.bUsedWithMorphTargets end)))
+                        end
+                    end
+                end)
+                log("material probe: mesh %s has %d morph targets; materials %s", sk:GetFullName(), cnt, table.concat(mats, ", "))
+            end
+        end
+        log("material probe: %d loaded skeletal meshes with morph targets", nm)
+        local bm = get_asset("/Game/ITR2/Art/Characters/Player/Body/Body_01/Material/BaseMaterial.BaseMaterial")
+        if valid(bm) then log("material probe: BaseMaterial skeletal %s morph %s", tostring(safe(function() return bm.bUsedWithSkeletalMesh end)), tostring(safe(function() return bm.bUsedWithMorphTargets end))) end
+        for _, h in ipairs(hits) do log("material probe: %s", h) end
+    end
     if cfg.face_test == "1" then -- face morph targets: jaw open, left eye shut, smile, every frame
         local rec = APPLIED[pawn:GetFullName()]
         if rec and valid(rec.comp) then
