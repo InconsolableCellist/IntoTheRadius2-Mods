@@ -11,11 +11,18 @@ negated (positions, normals), quaternions become (x, -y, -z, w), matrices are
 conjugated by diag(-1, 1, 1), and triangles are reversed.
 
 usage: python -I navatar_to_gltf.py <in.navatar> <out.glb> [--blendshapes]
+       [--morphs [<regex>]]  also export matching blendshapes as morph targets (default: the
+                             face: Unified Expressions, visemes and blinks), for face tracking
 """
 import json
+import re
 import struct
 import sys
 from array import array
+
+# Blendshapes face tracking and lip sync drive: Unified Expressions (VRCFaceTracking) and
+# ARKit-style names, VRChat visemes (vrc.v_*, or AA_V_* on some bases) and blinks.
+FACE_MORPHS = r"^(Eye|Brow|Jaw|Mouth|Lip|Tongue|Cheek|Nose|vrc\.v_|vrc\.blink|AA_V_|Blink)"
 
 
 class Bad(Exception):
@@ -205,6 +212,20 @@ def main():
             a["min"], a["max"] = mn, mx
         gl["accessors"].append(a)
         return len(gl["accessors"]) - 1
+
+    def sparse_acc(count, idx, val):
+        """A VEC3 float accessor that is zero except at idx (ascending): a morph target's deltas."""
+        mn = [min(0.0, min(val[k::3])) for k in range(3)]; mx = [max(0.0, max(val[k::3])) for k in range(3)]
+        a = {"componentType": 5126, "count": count, "type": "VEC3", "min": mn, "max": mx,
+             "sparse": {"count": len(idx), "indices": {"bufferView": add(idx.tobytes()), "componentType": 5125},
+                        "values": {"bufferView": add(val.tobytes())}}}
+        gl["accessors"].append(a)
+        return len(gl["accessors"]) - 1
+
+    morph_re = None
+    if "--morphs" in sys.argv:
+        k = sys.argv.index("--morphs") + 1
+        morph_re = re.compile(sys.argv[k] if k < len(sys.argv) and not sys.argv[k].startswith("--") else FACE_MORPHS, re.I)
 
     # One bind pose for every renderer: the file's node pose. Unity bind poses
     # can differ per renderer (the Rex body's did), and an importer can only
@@ -559,6 +580,54 @@ def main():
                     if N:
                         ln = (onx * onx + ony * ony + onz * onz) ** 0.5 or 1.0
                         N[v * 3], N[v * 3 + 1], N[v * 3 + 2] = onx / ln, ony / ln, onz / ln
+        # Morph targets (--morphs): each chosen shape at full weight, its deltas taken through the
+        # same skin matrices and fit scaling as the positions (both are linear in the offset), then
+        # mirrored like them. A shape the author saved at a non-zero weight is baked above and
+        # left out here, or it would apply twice.
+        targets = []
+        if morph_re is not None:
+            saved = r.get("blend", [])
+            for si, (name, frames) in enumerate(m["shapes"]):
+                if not frames or not morph_re.match(name) or (si < len(saved) and saved[si] != 0):
+                    continue
+                wmax, ind, dp, _dn, _dt = max(frames, key=lambda fr: fr[0])
+                if dp is None or not len(dp) or not wmax:
+                    continue
+                k_ = 100.0 / wmax  # Unity weights run 0..100; a target is the shape at 100
+                out = {}
+                for j in range(len(dp) // 3):
+                    v = ind[j] if ind is not None and len(ind) else j
+                    dx, dy, dz = dp[j * 3] * k_, dp[j * 3 + 1] * k_, dp[j * 3 + 2] * k_
+                    if not (0 <= v < vc) or (dx == 0 and dy == 0 and dz == 0):
+                        continue
+                    if skinned:
+                        ox = oy = oz = 0.0; tot = 0.0
+                        for kk in range(4):
+                            w = m["bw"][v * 4 + kk]; bi = m["bi"][v * 4 + kk]
+                            if w > 0 and 0 <= bi < nb:
+                                M = Mk[bi]
+                                ox += w * (M[0][0] * dx + M[0][1] * dy + M[0][2] * dz)
+                                oy += w * (M[1][0] * dx + M[1][1] * dy + M[1][2] * dz)
+                                oz += w * (M[2][0] * dx + M[2][1] * dy + M[2][2] * dz)
+                                tot += w
+                        if tot > 0:
+                            dx, dy, dz = ox / tot, oy / tot, oz / tot
+                            if fit_joint:
+                                fx = fy = fz = 0.0
+                                for kk in range(4):
+                                    w = m["bw"][v * 4 + kk]; bi = m["bi"][v * 4 + kk]
+                                    if w > 0 and 0 <= bi < nb and joints[bi] in fit_joint:
+                                        _, (sx, sy, sz) = fit_joint[joints[bi]]
+                                        fx += w / tot * (sx - 1); fy += w / tot * (sy - 1); fz += w / tot * (sz - 1)
+                                dx, dy, dz = dx * (1 + fx), dy * (1 + fy), dz * (1 + fz)
+                    out[v] = (-dx, dy, dz)
+                if out:
+                    idx = array("I", sorted(out)); val = array("f")
+                    for v in idx:
+                        val.extend(out[v])
+                    targets.append((name, sparse_acc(vc, idx, val)))
+            if targets:
+                print(f"renderer {ri} {r['name']}: {len(targets)} morph targets")
         for v in range(vc):
             P[v * 3] = -P[v * 3]
         mn = [min(P[k::3]) for k in range(3)]; mx = [max(P[k::3]) for k in range(3)]
@@ -609,10 +678,17 @@ def main():
             for k in range(0, len(I) - 2, 3):
                 I[k + 1], I[k + 2] = I[k + 2], I[k + 1]
             mat = r["mats"][si] if si < len(r["mats"]) and r["mats"][si] >= 0 else 0
-            prims.append({"attributes": attrs, "indices": acc(I.tobytes(), 5125, len(I), "SCALAR", 34963), "material": mat})
+            prim = {"attributes": attrs, "indices": acc(I.tobytes(), 5125, len(I), "SCALAR", 34963), "material": mat}
+            if targets:
+                prim["targets"] = [{"POSITION": a} for _, a in targets]
+            prims.append(prim)
         if not prims:
             continue
-        gl["meshes"].append({"name": r["name"], "primitives": prims})
+        gmesh = {"name": r["name"], "primitives": prims}
+        if targets:
+            gmesh["weights"] = [0.0] * len(targets)
+            gmesh["extras"] = {"targetNames": [n for n, _ in targets]}
+        gl["meshes"].append(gmesh)
         mesh_node = {"name": r["name"] + "_mesh", "mesh": len(gl["meshes"]) - 1}
         if skin is not None:
             mesh_node["skin"] = skin

@@ -1004,6 +1004,18 @@ local function neck_tick()
             end
         end
     end
+    if cfg.face_test == "1" then -- face morph targets: jaw open, left eye shut, smile, every frame
+        local rec = APPLIED[pawn:GetFullName()]
+        if rec and valid(rec.comp) then
+            for _, m in ipairs({ { "JawOpen", 0.8 }, { "EyeClosedLeft", 1.0 }, { "MouthSmileLeft", 1.0 }, { "MouthSmileRight", 1.0 } }) do
+                safe(function() rec.comp:SetMorphTarget(FName(m[1]), m[2], false) end)
+            end
+            if not neck.face_logged then
+                neck.face_logged = true
+                log("face test: JawOpen reads back %s", tostring(safe(function() return rec.comp:GetMorphTarget(FName("JawOpen")) end)))
+            end
+        end
+    end
     if cfg.dyn_test == "1" then -- dynamic bones: tail and ear tips against their parents, every frame
         local rec = APPLIED[pawn:GetFullName()]
         if rec and valid(rec.comp) then
