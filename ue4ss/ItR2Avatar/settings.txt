@@ -53,3 +53,6 @@ input_log = on
 # Ears, tail, hair and the like swing as you move, from the avatar's own VRChat bone
 # settings (on or off).
 dynamics = on
+
+# Eyes look at the people near you and glance about; the jaw moves while you talk (on or off).
+face = on

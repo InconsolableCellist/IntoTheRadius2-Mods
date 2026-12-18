@@ -141,10 +141,13 @@ input_log = on
 # Ears, tail, hair and the like swing as you move, from the avatar's own VRChat bone
 # settings (on or off).
 dynamics = on
+
+# Eyes look at the people near you and glance about; the jaw moves while you talk (on or off).
+face = on
 ]]
 local S_DEFAULTS = { avatar = "auto", enabled = "on", overlay = "on", first_person_body = "full",
     hide_head = "on", tpose_rebind = "on", net = "on", log_verbose = "off", scale = "1.0", material = "game",
-    elbows = "natural", hand_anchor = "on", input_log = "on", dynamics = "on" }
+    elbows = "natural", hand_anchor = "on", input_log = "on", dynamics = "on", face = "on" }
 
 local function read_file(path)
     local f = io.open(path, "r")
@@ -893,6 +896,126 @@ local function legs(rec, c, o, ax, insts)
     end
 end
 
+---------------------------------------------------------------------------------------------
+-- Face without tracking hardware: the eyes look at the people near (other players, and on
+-- their avatars, you), else glance about; the jaw moves while the player talks. Turned
+-- through the blueprint's Turn_Jaw / Turn_Eye_L / Turn_Eye_R (component space, added to the
+-- pose). Blendshapes cannot show: the game's skin material is not built for morph targets.
+-- Voice: whether the player is talking (the game's voice chat sends or relays their voice).
+---------------------------------------------------------------------------------------------
+local FACE = { talk = {}, logged = 0 }
+local JAW_DEG = tonumber(cfg and cfg.jaw_deg or nil) or 16   -- fully open
+local JAW_SIGN = 1
+local EYE_YAW, EYE_PITCH = 28, 18                           -- how far eyes turn from the face
+
+local function v3(x, y, z) return { X = x, Y = y, Z = z } end
+local function fsub(a, b) return v3(a.X - b.X, a.Y - b.Y, a.Z - b.Z) end
+local function fdot(a, b) return a.X * b.X + a.Y * b.Y + a.Z * b.Z end
+local function flen(a) return math.sqrt(fdot(a, a)) end
+
+local function face_hooks(now)
+    -- The voice classes load with voice chat, which can be after the level: retried every 10 s,
+    -- a dozen times. No volume is reachable (MicrophoneVolumeReceived is only a delegate), so
+    -- talking is known from voice being sent (yours) or relayed to this PC (the others').
+    if (FACE.tx_hook and FACE.relay_hook) or now < (FACE.hook_retry or 0) or (FACE.hook_tries or 0) >= 12 then return end
+    FACE.hook_retry, FACE.hook_tries = now + 10, (FACE.hook_tries or 0) + 1
+    local base = "/Script/IntoTheRadius2.MicrophoneSpeakComponent:"
+    if not FACE.tx_hook then
+        FACE.tx_hook = pcall(RegisterHook, base .. "Server_TransmitVoiceData", function(self)
+            local o = safe(function() return self:get():GetOwner() end)
+            local pawn = valid(o) and (safe(function() return o:K2_GetPawn() end) or o) or nil
+            if valid(pawn) then FACE.talk[pawn:GetFullName()] = os.clock() end
+            if FACE.logged < 3 then FACE.logged = FACE.logged + 1; log("face: voice sent by %s", valid(pawn) and pawn:GetFName():ToString() or "?") end
+        end)
+    end
+    if not FACE.relay_hook then
+        FACE.relay_hook = pcall(RegisterHook, base .. "Client_ReceiveVoiceFromServer", function(self, src)
+            local s = src:get()
+            local o = valid(s) and safe(function() return s:GetOwner() end)
+            local pawn = valid(o) and (safe(function() return o:K2_GetPawn() end) or o) or nil
+            if valid(pawn) then FACE.talk[pawn:GetFullName()] = os.clock() end
+        end)
+    end
+    if FACE.tx_hook and FACE.relay_hook then log("face: voice hooks in (try %d)", FACE.hook_tries)
+    elseif FACE.hook_tries == 12 then log("face: voice hooks not found after 12 tries (sent %s, relayed %s); the jaw stays shut", tostring(FACE.tx_hook), tostring(FACE.relay_hook)) end
+end
+
+-- How open the jaw should be now (0..1) for this player.
+local function jaw_target(rec, now)
+    if cfg and cfg.jaw_open then return tonumber(cfg.jaw_open) or 0 end -- the harness sets it
+    local at = FACE.talk[rec.pawn:GetFullName()]
+    if not at or now - at > 0.3 then return 0 end
+    -- Only that they talk is known: a syllable-like opening, about 4 to 6 a second.
+    return 0.3 + 0.35 * math.abs(math.sin(now * 13 + (rec.frame or 0) % 7 * 0.3)) * (0.6 + 0.4 * math.abs(math.sin(now * 3.1)))
+end
+
+-- Somewhere to look: the nearest other head in front of this face, within 6 m.
+local function eye_target(rec, eye, fwd)
+    local best, bd
+    local heads = {}
+    for _, o in pairs(APPLIED) do
+        if o ~= rec and valid(o.comp) then heads[#heads + 1] = safe(function() return o.comp:GetSocketLocation(FName("Head")) end) end
+    end
+    local pc = safe(function() return FindFirstOf("PlayerController") end)
+    local me = valid(pc) and safe(function() return pc:K2_GetPawn() end)
+    if valid(me) and me ~= rec.pawn then
+        local cam = comp_named(me, "VR Replicated Camera")
+        if cam then heads[#heads + 1] = cam:K2_GetComponentLocation() end
+    end
+    for _, h in ipairs(heads) do
+        if h then
+            local d = fsub(h, eye); local l = flen(d)
+            if l > 30 and l < 600 and fdot(d, fwd) / l > 0.55 and (not bd or l < bd) then best, bd = h, l end
+        end
+    end
+    return best
+end
+
+local function face(rec, c, inst, now, dt)
+    if S.face == "off" then return end
+    face_hooks(now)
+    rec.face = rec.face or { jaw = 0, yaw = 0, pitch = 0, gyaw = 0, gpitch = 0, next_glance = 0, look_at = nil, look_until = 0 }
+    local f = rec.face
+    local cam = comp_named(rec.pawn, "VR Replicated Camera")
+    if not cam then return end
+    local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+    local fwd, right, up = cam:GetForwardVector(), cam:GetRightVector(), cam:GetUpVector()
+    local ct = c:K2_GetComponentToWorld()
+    local function cs(v) return kml:InverseTransformDirection(ct, v) end
+    -- Jaw: quick to open, a little slower to close.
+    local jt = jaw_target(rec, now)
+    local k = jt > f.jaw and math.min(1, dt * 25) or math.min(1, dt * 12)
+    f.jaw = f.jaw + (jt - f.jaw) * k
+    if c:DoesSocketExist(FName("Jaw")) then
+        inst.Turn_Jaw = kml:RotatorFromAxisAndAngle(cs(right), JAW_SIGN * JAW_DEG * f.jaw)
+    end
+    -- Eyes: a person in front, held for a while; else a glance somewhere near ahead.
+    if not c:DoesSocketExist(FName("Eye_L")) then return end
+    local eye = c:GetSocketLocation(FName("Eye_L"))
+    if now > f.next_glance then
+        local t = eye_target(rec, eye, fwd)
+        if t and math.random() < 0.75 then
+            local d = fsub(t, eye); local l = flen(d)
+            f.gyaw = math.deg(math.atan(fdot(d, right), fdot(d, fwd)))
+            f.gpitch = math.deg(math.asin(math.max(-1, math.min(1, fdot(d, up) / l))))
+            f.next_glance = now + 1.5 + math.random() * 2.5
+        else
+            f.gyaw = (math.random() * 2 - 1) * 12
+            f.gpitch = (math.random() * 2 - 1) * 6 - 2
+            f.next_glance = now + 0.8 + math.random() * 2.2
+        end
+        f.gyaw = math.max(-EYE_YAW, math.min(EYE_YAW, f.gyaw))
+        f.gpitch = math.max(-EYE_PITCH, math.min(EYE_PITCH, f.gpitch))
+    end
+    -- Saccades: most of the way in a frame or two.
+    local ke = math.min(1, dt * 30)
+    f.yaw = f.yaw + (f.gyaw - f.yaw) * ke
+    f.pitch = f.pitch + (f.gpitch - f.pitch) * ke
+    local r = kml:ComposeRotators(kml:RotatorFromAxisAndAngle(cs(up), f.yaw), kml:RotatorFromAxisAndAngle(cs(right), -f.pitch))
+    inst.Turn_Eye_L = r
+    inst.Turn_Eye_R = r
+end
+
 local elbow_last = os.clock()
 local function arms()
     local now = os.clock()
@@ -928,6 +1051,11 @@ local function arms()
             rec.frame = (rec.frame or 0) + 1
             ok, e = pcall(slots_keep, rec, rec.frame)
             if not ok and not rec.helm_err then rec.helm_err = true; log("slots: %s", tostring(e)) end
+            local ci = safe(function() return c:GetAnimInstance() end)
+            if valid(ci) then
+                ok, e = pcall(face, rec, c, ci, now, dt)
+                if not ok and not rec.face_err then rec.face_err = true; log("face: %s", tostring(e)) end
+            end
             local hl = anchor and hand_offset(rec, c, ax, "l") or zero
             local hr = anchor and hand_offset(rec, c, ax, "r") or zero
             for _, t in ipairs({ c, rec.fp }) do

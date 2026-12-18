@@ -455,6 +455,10 @@ def main():
         if not added:
             abp = None
             log("anim blueprint: FAILED (dynamics)")
+    if abp:
+        # Face bones the mod turns (jaw with the voice, eyes looking around), where the avatar has them.
+        turns = unreal.ItR2AvatarToolsLibrary.add_bone_turns(abp, ["Jaw", "Eye_L", "Eye_R"])
+        log(f"face bone turns: {turns}")
     # The same arm nodes as a post-process pass for the game's own (hidden) body, so what
     # it carries on its arms (knife, pouch, arm patch) follows the elbows too.
     arms = unreal.ItR2AvatarToolsLibrary.make_retarget_anim_blueprint(proxy, None, ROOT + "/Shared", "ABP_BodyArms")

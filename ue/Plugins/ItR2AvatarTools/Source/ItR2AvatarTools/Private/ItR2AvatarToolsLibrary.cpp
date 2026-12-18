@@ -401,3 +401,78 @@ int32 UItR2AvatarToolsLibrary::AddDynamicChains(UAnimBlueprint* AnimBP, const TA
 	UEditorAssetLibrary::SaveLoadedAsset(AnimBP, false);
 	return bOk ? Added : 0;
 }
+
+// Face bones the mod turns itself (jaw for speech, eyes for gaze): with no morph-target material
+// in the game, bones are what the game's skin material can show (2026-12-17).
+int32 UItR2AvatarToolsLibrary::AddBoneTurns(UAnimBlueprint* AnimBP, const TArray<FName>& Bones)
+{
+	if (!AnimBP || !AnimBP->TargetSkeleton || Bones.Num() == 0) { return 0; }
+	UEdGraph* AnimGraph = nullptr;
+	for (UEdGraph* Graph : AnimBP->FunctionGraphs)
+	{
+		if (Graph && Graph->GetFName() == UEdGraphSchema_K2::GN_AnimGraph) { AnimGraph = Graph; }
+	}
+	UAnimGraphNode_ComponentToLocalSpace* ToLocal = nullptr;
+	for (UEdGraphNode* Node : AnimGraph ? AnimGraph->Nodes : TArray<TObjectPtr<UEdGraphNode>>())
+	{
+		if (UAnimGraphNode_ComponentToLocalSpace* N = Cast<UAnimGraphNode_ComponentToLocalSpace>(Node)) { ToLocal = N; }
+	}
+	UEdGraphPin* In = ToLocal ? FindPin(ToLocal, EGPD_Input, TEXT("ComponentPose")) : nullptr;
+	if (!In || In->LinkedTo.Num() != 1)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[ItR2Tools] %s: no component-to-local node to insert bone turns before"), *AnimBP->GetName());
+		return 0;
+	}
+	const FReferenceSkeleton& Ref = AnimBP->TargetSkeleton->GetReferenceSkeleton();
+	TArray<FName> Present;
+	FEdGraphPinType RotType(UEdGraphSchema_K2::PC_Struct, NAME_None, TBaseStructure<FRotator>::Get(), EPinContainerType::None, false, FEdGraphTerminalType());
+	for (const FName& B : Bones)
+	{
+		if (Ref.FindBoneIndex(B) == INDEX_NONE) { UE_LOG(LogTemp, Display, TEXT("[ItR2Tools] bone turns: no %s in this skeleton"), *B.ToString()); continue; }
+		Present.Add(B);
+		FBlueprintEditorUtils::AddMemberVariable(AnimBP, FName(*(TEXT("Turn_") + B.ToString())), RotType);
+	}
+	if (Present.Num() == 0) { return 0; }
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(AnimBP);
+	FKismetEditorUtilities::CompileBlueprint(AnimBP);
+
+	const UEdGraphSchema* Schema = AnimGraph->GetSchema();
+	UEdGraphPin* PrevOut = In->LinkedTo[0];
+	In->BreakLinkTo(PrevOut);
+	int32 Added = 0, Y = ToLocal->NodePosY - 600;
+	for (const FName& B : Present)
+	{
+		FGraphNodeCreator<UAnimGraphNode_ModifyBone> Creator(*AnimGraph);
+		UAnimGraphNode_ModifyBone* Turn = Creator.CreateNode();
+		Turn->Node.BoneToModify.BoneName = B;
+		Turn->Node.TranslationMode = BMM_Ignore;
+		Turn->Node.RotationMode = BMM_Additive;
+		Turn->Node.RotationSpace = BCS_ComponentSpace;
+		Turn->Node.ScaleMode = BMM_Ignore;
+		Turn->NodePosX = ToLocal->NodePosX - 250;
+		Turn->NodePosY = Y;
+		Y -= 250;
+		Creator.Finalize();
+		UEdGraphPin* TIn = FindPin(Turn, EGPD_Input, TEXT("ComponentPose"));
+		UEdGraphPin* TOut = FindPin(Turn, EGPD_Output);
+		if (!TIn || !TOut || !Schema->TryCreateConnection(PrevOut, TIn) || !DriveByVariable(AnimGraph, Turn, TEXT("Rotation"), FName(*(TEXT("Turn_") + B.ToString()))))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ItR2Tools] bone turn %s: could not connect"), *B.ToString());
+			AnimGraph->RemoveNode(Turn);
+			continue;
+		}
+		PrevOut = TOut;
+		++Added;
+	}
+	if (!Schema->TryCreateConnection(PrevOut, In))
+	{
+		UE_LOG(LogTemp, Error, TEXT("[ItR2Tools] bone turns: could not reconnect the output"));
+		return 0;
+	}
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(AnimBP);
+	FKismetEditorUtilities::CompileBlueprint(AnimBP);
+	const bool bOk = AnimBP->Status != BS_Error;
+	UE_LOG(LogTemp, Display, TEXT("[ItR2Tools] bone turns: %d bones, compile %s"), Added, bOk ? TEXT("ok") : TEXT("FAILED"));
+	UEditorAssetLibrary::SaveLoadedAsset(AnimBP, false);
+	return bOk ? Added : 0;
+}

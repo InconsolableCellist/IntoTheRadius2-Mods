@@ -48,4 +48,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "ItR2")
 	static int32 AddDynamicChains(UAnimBlueprint* AnimBP, const TArray<FItR2DynamicChain>& Chains,
 		float SpringScale = 15.0f, float LagScale = 1.0f);
+
+	/** Adds a Modify Bone node per bone, just before the conversion back to local space, that
+	 *  turns the bone about its own origin by the rotator variable Turn_<Bone> (component space,
+	 *  added to its pose; zero = no change). For the face: jaw and eyes, which the mod turns each
+	 *  frame. Bones the skeleton lacks are skipped. Returns the number of bones added. */
+	UFUNCTION(BlueprintCallable, Category = "ItR2")
+	static int32 AddBoneTurns(UAnimBlueprint* AnimBP, const TArray<FName>& Bones);
 };
