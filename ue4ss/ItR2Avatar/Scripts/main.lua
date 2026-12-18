@@ -137,10 +137,14 @@ log_verbose = off
 # Log the thumbsticks and what crouch, run and jump do (on or off): for controllers whose
 # stick does not work as it should. At most 300 lines a session.
 input_log = on
+
+# Ears, tail, hair and the like swing as you move, from the avatar's own VRChat bone
+# settings (on or off).
+dynamics = on
 ]]
 local S_DEFAULTS = { avatar = "auto", enabled = "on", overlay = "on", first_person_body = "full",
     hide_head = "on", tpose_rebind = "on", net = "on", log_verbose = "off", scale = "1.0", material = "game",
-    elbows = "natural", hand_anchor = "on", input_log = "on" }
+    elbows = "natural", hand_anchor = "on", input_log = "on", dynamics = "on" }
 
 local function read_file(path)
     local f = io.open(path, "r")
@@ -936,6 +940,7 @@ local function arms()
                     end
                     inst.ElbowAlphaL = (l and not pp) and 1.0 or 0.0
                     inst.ElbowAlphaR = (r and not pp) and 1.0 or 0.0
+                    if S.dynamics == "off" and t == c then inst.DynAlpha = 0.0 end -- the blueprint starts at 1
                 end
             end
         end

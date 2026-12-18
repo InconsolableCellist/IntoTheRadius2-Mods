@@ -1004,6 +1004,43 @@ local function neck_tick()
             end
         end
     end
+    if cfg.dyn_test == "1" then -- dynamic bones: tail and ear tips against their parents, every frame
+        local rec = APPLIED[pawn:GetFullName()]
+        if rec and valid(rec.comp) then
+            local inst = safe(function() return rec.comp:GetAnimInstance() end)
+            if valid(inst) and cfg.dyn_off == "1" then safe(function() inst.DynAlpha = 0.0 end) end
+            local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+            neck.dyn = neck.dyn or { rest = {}, max = {} }
+            for _, tip in ipairs({ "Tail6", "Ear3_L", "Ear3_R" }) do
+                if rec.comp:DoesSocketExist(FName(tip)) then
+                    local root = tip == "Tail6" and "Tail_Rt" or (tip == "Ear3_L" and "EarRT_L" or "EarRT_R")
+                    -- The root-to-tip direction in the parent bone's frame, so scale cannot inflate it: degrees from rest.
+                    local par = rec.comp:GetParentBone(FName(root)):ToString()
+                    local pt = rec.comp:GetSocketTransform(FName(par), 0)
+                    local d0 = vsub(bone(rec.comp, tip), bone(rec.comp, root))
+                    local r = kml:Quat_UnrotateVector(pt.Rotation, d0)
+                    local len = vlen(r)
+                    if len > 0 then r = { X = r.X / len, Y = r.Y / len, Z = r.Z / len } end
+                    if q[1] == "ahead" and t - neck.t > 2.0 then neck.dyn.rest[tip] = r; neck.dyn.len = neck.dyn.len or {}; neck.dyn.len[tip] = len end
+                    local o = neck.dyn.rest[tip]
+                    if o then neck.dyn.max[tip] = math.max(neck.dyn.max[tip] or 0, angle(o, r)); neck.dyn.now = neck.dyn.now or {}; neck.dyn.now[tip] = angle(o, r) end
+                end
+            end
+            if q[6] and not neck.dyn.shot and t - neck.t > 0.6 then
+                neck.dyn.shot = true
+                local h = bone(rec.comp, "pelvis")
+                local f = pawn:GetActorForwardVector()
+                local at = { X = h.X - f.X * 160 - f.Y * 90, Y = h.Y - f.Y * 160 + f.X * 90, Z = h.Z + 30 }
+                pcall(capture, string.format("%s-dyn-midturn.png", cfg.shotname), at, math.deg(math.atan(h.Y - at.Y, h.X - at.X)), -10, pawn)
+            end
+            if t - neck.t > 2.5 and not neck.dyn.logged then
+                neck.dyn.logged = true
+                local parts = {}
+                for _, tip in ipairs({ "Tail6", "Ear3_L", "Ear3_R" }) do parts[#parts + 1] = string.format("%s %.0f, now %.0f (len %.0f cm)", tip, neck.dyn.max[tip] or -1, neck.dyn.now and neck.dyn.now[tip] or -1, neck.dyn.len and neck.dyn.len[tip] or -1) end
+                log("dynamics %s: tips swung from rest by up to (deg) %s; DynAlpha %s", q[1], table.concat(parts, ", "), tostring(valid(inst) and safe(function() return inst.DynAlpha end)))
+            end
+        end
+    end
     if q[5] then
         local up = pawn:K2_GetActorLocation().Z + q[5] - cam:K2_GetComponentLocation().Z
         safe(function() cam:K2_SetRelativeLocation({ X = rl.X, Y = rl.Y, Z = rl.Z + up }, false, {}, true) end)
@@ -1125,6 +1162,7 @@ local function neck_tick()
             end
             if valid(rec.fp) then rec.fp:SetVisibility(true, false) end
         end
+        if neck.dyn then neck.dyn.max, neck.dyn.logged = {}, nil end
         neck.i, neck.t = neck.i + 1, t
     end
 end

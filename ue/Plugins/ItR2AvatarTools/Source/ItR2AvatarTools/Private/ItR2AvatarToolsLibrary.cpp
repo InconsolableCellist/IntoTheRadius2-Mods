@@ -2,6 +2,7 @@
 
 #include "AnimGraphNode_RetargetPoseFromMesh.h"
 #include "AnimNodes/AnimNode_RetargetPoseFromMesh.h"
+#include "AnimGraphNode_SpringBone.h"
 #include "AnimGraphNode_ComponentToLocalSpace.h"
 #include "AnimGraphNode_LinkedInputPose.h"
 #include "AnimGraphNode_LocalToComponentSpace.h"
@@ -290,4 +291,113 @@ UAnimBlueprint* UItR2AvatarToolsLibrary::MakeRetargetAnimBlueprint(USkeletalMesh
 	UE_LOG(LogTemp, Display, TEXT("[ItR2Tools] built %s: compile %s"), *ObjectPath, bOk ? TEXT("ok") : TEXT("FAILED"));
 	UEditorAssetLibrary::SaveLoadedAsset(AnimBP, false);
 	return bOk ? AnimBP : nullptr;
+}
+
+// Dynamic bones: the avatar's VRChat PhysBone chains (tools/dynamics.py) become the engine's
+// own Spring Controller nodes, one per chain bone from root to tip, so nothing new runs in the
+// shipped game. Each bone's position trails its animated one as a damped spring in world space
+// (so turning and walking reach it), up to a cap, and the bone turns by that lag as seen from
+// its parent; its children follow. AnimDynamics was tried first and blew every chain apart in game
+// (2026-12-17: tips 150-180 deg off through a 12 deg cone limit, with or without its angular
+// spring and the component's acceleration), and its solver ships without source to see why.
+// shortcut: no gravity and no colliders; pull and spring map to stiffness and damping by
+// hand-tuned scales, the angle limit to a cap on the lag.
+int32 UItR2AvatarToolsLibrary::AddDynamicChains(UAnimBlueprint* AnimBP, const TArray<FItR2DynamicChain>& Chains,
+	float SpringScale, float LagScale)
+{
+	if (!AnimBP || !AnimBP->TargetSkeleton || Chains.Num() == 0) { return 0; }
+	UEdGraph* AnimGraph = nullptr;
+	for (UEdGraph* Graph : AnimBP->FunctionGraphs)
+	{
+		if (Graph && Graph->GetFName() == UEdGraphSchema_K2::GN_AnimGraph) { AnimGraph = Graph; }
+	}
+	UAnimGraphNode_ComponentToLocalSpace* ToLocal = nullptr;
+	for (UEdGraphNode* Node : AnimGraph ? AnimGraph->Nodes : TArray<TObjectPtr<UEdGraphNode>>())
+	{
+		if (UAnimGraphNode_ComponentToLocalSpace* N = Cast<UAnimGraphNode_ComponentToLocalSpace>(Node)) { ToLocal = N; }
+	}
+	UEdGraphPin* In = ToLocal ? FindPin(ToLocal, EGPD_Input, TEXT("ComponentPose")) : nullptr;
+	if (!In || In->LinkedTo.Num() != 1)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[ItR2Tools] %s: no component-to-local node to insert dynamics before"), *AnimBP->GetName());
+		return 0;
+	}
+	FEdGraphPinType FloatType(UEdGraphSchema_K2::PC_Real, UEdGraphSchema_K2::PC_Float, nullptr, EPinContainerType::None, false, FEdGraphTerminalType());
+	FBlueprintEditorUtils::AddMemberVariable(AnimBP, TEXT("DynAlpha"), FloatType, TEXT("1.0"));
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(AnimBP);
+	FKismetEditorUtilities::CompileBlueprint(AnimBP);
+
+	const FReferenceSkeleton& Ref = AnimBP->TargetSkeleton->GetReferenceSkeleton();
+	const UEdGraphSchema* Schema = AnimGraph->GetSchema();
+	UEdGraphPin* PrevOut = In->LinkedTo[0];
+	In->BreakLinkTo(PrevOut);
+	int32 Added = 0;
+	int32 X = ToLocal->NodePosX, Y = ToLocal->NodePosY + 1400;
+	for (const FItR2DynamicChain& C : Chains)
+	{
+		const int32 First = Ref.FindBoneIndex(C.First);
+		const int32 Last = Ref.FindBoneIndex(C.Last);
+		TArray<int32> Bones;
+		for (int32 A = Last; A != INDEX_NONE; A = Ref.GetParentIndex(A))
+		{
+			Bones.Insert(A, 0);
+			if (A == First) { break; }
+		}
+		if (First == INDEX_NONE || Last == INDEX_NONE || Bones.Num() == 0 || Bones[0] != First || Ref.GetParentIndex(First) == INDEX_NONE)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[ItR2Tools] dynamics %s..%s: not a chain in this skeleton, skipped"), *C.First.ToString(), *C.Last.ToString());
+			continue;
+		}
+		// Natural frequency from pull (PhysBone pull 0.2 -> about 2 Hz), damping ratio from spring
+		// (its bounce: 0 -> 0.9, 1 -> 0.15). The spring's mass is 1, so stiffness is omega squared.
+		const double Omega = FMath::Max(2.0, SpringScale * (0.3 + C.Pull + 0.5 * C.Stiffness));
+		const double Zeta = FMath::Clamp(0.9 - 0.75 * C.Spring, 0.15, 0.9);
+		bool bAll = true;
+		for (const int32 BoneIndex : Bones)
+		{
+			const FName BoneName = Ref.GetBoneName(BoneIndex);
+			const double Len = Ref.GetRefBonePose()[BoneIndex].GetLocation().Size();
+			if (Len < 0.1) { continue; } // a bone at its parent cannot lag behind it
+			FGraphNodeCreator<UAnimGraphNode_SpringBone> Creator(*AnimGraph);
+			UAnimGraphNode_SpringBone* Spring = Creator.CreateNode();
+			FAnimNode_SpringBone& N = Spring->Node;
+			N.SpringBone.BoneName = BoneName;
+			N.SpringStiffness = Omega * Omega;
+			N.SpringDamping = 2.0 * Zeta * Omega;
+			N.bLimitDisplacement = true;
+			N.MaxDisplacement = Len * FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(C.MaxAngle, 1.0f, 80.0f))) * LagScale;
+			N.ErrorResetThresh = 50.0;
+			// The node returns early unless a translation channel is on (rotation alone did nothing in
+			// game, 2026-12-17), so the bone also moves to its lagged place, at most MaxDisplacement.
+			N.bTranslateX = N.bTranslateY = N.bTranslateZ = true;
+			N.bRotateX = N.bRotateY = N.bRotateZ = true;
+			Spring->NodePosX = X; Spring->NodePosY = Y;
+			X -= 220;
+			Creator.Finalize();
+			UEdGraphPin* SIn = FindPin(Spring, EGPD_Input, TEXT("ComponentPose"));
+			UEdGraphPin* SOut = FindPin(Spring, EGPD_Output);
+			if (!SIn || !SOut || !Schema->TryCreateConnection(PrevOut, SIn) || !DriveByVariable(AnimGraph, Spring, TEXT("Alpha"), TEXT("DynAlpha")))
+			{
+				UE_LOG(LogTemp, Error, TEXT("[ItR2Tools] dynamics %s: could not connect"), *BoneName.ToString());
+				AnimGraph->RemoveNode(Spring);
+				bAll = false;
+				continue;
+			}
+			PrevOut = SOut;
+		}
+		UE_LOG(LogTemp, Display, TEXT("[ItR2Tools] dynamics %s..%s: %d bones, stiffness %.0f damping %.1f (%.2f Hz, ratio %.2f), lag cap %.0f deg%s"),
+			*C.First.ToString(), *C.Last.ToString(), Bones.Num(), Omega * Omega, 2.0 * Zeta * Omega, Omega / (2.0 * PI), Zeta, FMath::Clamp(C.MaxAngle, 1.0f, 80.0f), bAll ? TEXT("") : TEXT(" (some not connected)"));
+		++Added;
+	}
+	if (!Schema->TryCreateConnection(PrevOut, In))
+	{
+		UE_LOG(LogTemp, Error, TEXT("[ItR2Tools] dynamics: could not reconnect the output"));
+		return 0;
+	}
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(AnimBP);
+	FKismetEditorUtilities::CompileBlueprint(AnimBP);
+	const bool bOk = AnimBP->Status != BS_Error;
+	UE_LOG(LogTemp, Display, TEXT("[ItR2Tools] dynamics: %d of %d chains added, compile %s"), Added, Chains.Num(), bOk ? TEXT("ok") : TEXT("FAILED"));
+	UEditorAssetLibrary::SaveLoadedAsset(AnimBP, false);
+	return bOk ? Added : 0;
 }

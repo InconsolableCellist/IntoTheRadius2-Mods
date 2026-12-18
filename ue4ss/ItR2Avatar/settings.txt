@@ -49,3 +49,7 @@ log_verbose = off
 # Log the thumbsticks and what crouch, run and jump do (on or off): for controllers whose
 # stick does not work as it should. At most 300 lines a session.
 input_log = on
+
+# Ears, tail, hair and the like swing as you move, from the avatar's own VRChat bone
+# settings (on or off).
+dynamics = on

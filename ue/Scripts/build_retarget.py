@@ -116,6 +116,29 @@ def make_rig(name, path, mesh):
     return rig
 
 
+# Spring scales for the PhysBone settings (see AddDynamicChains): rad/s per unit of pull, and the lag cap.
+DYN_SPRING = float(os.environ.get("ITR2_DYN_SPRING", "15"))
+DYN_LAG = float(os.environ.get("ITR2_DYN_LAG", "1"))
+
+
+def read_dynamics(name):
+    """chain lines of avatars/<Name>.dynamics.txt (tools/dynamics.py): the avatar's PhysBone chains."""
+    path = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "..", "..", "avatars", f"{name}.dynamics.txt")
+    out = []
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8"):
+            p = line.split("#")[0].split()
+            if len(p) == 12 and p[0] == "chain":
+                c = unreal.ItR2DynamicChain()
+                c.set_editor_property("first", p[1])
+                c.set_editor_property("last", p[2])
+                for k, v in (("pull", p[4]), ("spring", p[5]), ("stiffness", p[6]), ("gravity", p[7]), ("immobile", p[8]), ("max_angle", p[10])):
+                    c.set_editor_property(k, float(v))
+                out.append(c)
+    log(f"dynamics file {os.path.normpath(path)}: {len(out)} chains")
+    return out
+
+
 def read_lean(name):
     """lean <bone> <degrees> lines of avatars/<Name>.fit.txt (beside the project)."""
     path = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "..", "..", "avatars", f"{name}.fit.txt")
@@ -425,6 +448,13 @@ def main():
 
     abp = unreal.ItR2AvatarToolsLibrary.make_retarget_anim_blueprint(mesh, rtg, folder, f"ABP_{name}")
     log(f"anim blueprint: {abp.get_path_name() if abp else 'FAILED'}")
+    dyn = read_dynamics(name)
+    if abp and dyn:
+        added = unreal.ItR2AvatarToolsLibrary.add_dynamic_chains(abp, dyn, DYN_SPRING, DYN_LAG)
+        log(f"dynamics: {added} chains added")
+        if not added:
+            abp = None
+            log("anim blueprint: FAILED (dynamics)")
     # The same arm nodes as a post-process pass for the game's own (hidden) body, so what
     # it carries on its arms (knife, pouch, arm patch) follows the elbows too.
     arms = unreal.ItR2AvatarToolsLibrary.make_retarget_anim_blueprint(proxy, None, ROOT + "/Shared", "ABP_BodyArms")
