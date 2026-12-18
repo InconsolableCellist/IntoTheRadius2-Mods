@@ -72,10 +72,10 @@ local function valid(o)
     return ok and r == true
 end
 
--- An object's name, or nil. UE4SS's GetFName reads the object without checking it: on an
--- empty material slot (nil from GetMaterial while the game swaps the gloves' materials at a
--- level change) it crashed the game natively, past any pcall (2026-12-17, twice: 19:56 and
--- 20:08, both in UE4SS's GetFName, reading address 0x18). Every name goes through here.
+-- An object's name, or nil. UE4SS's GetFName reads the object without checking it: on a null
+-- object it crashes the game natively, past any pcall. It did twice on 2026-12-17 (19:56,
+-- 20:08): slots_keep named the parent of a helmet slot that had none, for its log line.
+-- Reproduced 2026-12-18 with the harness's detach_at: same address, UE4SS.dll+0x2c051a.
 local function fname(o)
     if not valid(o) then return nil end
     local ok, n = pcall(function() return o:GetFName():ToString() end)

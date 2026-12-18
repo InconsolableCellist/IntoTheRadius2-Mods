@@ -1472,6 +1472,23 @@ LoopInGameThreadWithDelay(1000, function()
         ExecuteInGameThread(function() console("quit") end)
         return true
     end
+    -- detach_at=<s>: takes the local helmet and mouth slots off whatever they are on (needs
+    -- helmet_local=1). A slot without a parent made the avatar mod read the name of nothing.
+    if cfg.detach_at and not state.detached and t >= (tonumber(cfg.detach_at) or 1e9) then
+        state.detached = true
+        ExecuteInGameThread(function()
+            local pc = FindFirstOf("PlayerController")
+            local p = valid(pc) and safe(function() return pc:K2_GetPawn() end)
+            for _, f in ipairs({ "HeadSlotSocket", "MouthSlotSocket" }) do
+                local hs = valid(p) and safe(function() return p[f] end)
+                if valid(hs) then
+                    log("detach test: %s, parent valid before: %s", f, tostring(valid(hs:GetAttachParent())))
+                    hs:K2_DetachFromComponent(1, 1, 1, true)
+                    log("detach test: %s, parent valid after: %s", f, tostring(valid(hs:GetAttachParent())))
+                else log("detach test: no %s", f) end
+            end
+        end)
+    end
     -- travel_at=<s> travel_map=<map>: a level change while the avatars run (the game crashed
     -- going through the fog to a new level, 2026-12-17).
     if cfg.travel_at and not state.travelled and t >= (tonumber(cfg.travel_at) or 1e9) then
