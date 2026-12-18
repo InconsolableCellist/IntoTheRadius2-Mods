@@ -1123,6 +1123,16 @@ local function input_tick()
     for name, h in pairs(inp.held) do
         if h.n > 1 and os.clock() - h.t > 0.3 then ilog("%s action held %d frames", name, h.n); h.n = 1 end
     end
+    -- Finger tracking: the game's hand animation has a switch for it (Index and the like).
+    -- The avatar's fingers follow the body's, which follow these hands (measured 2026-12-17).
+    for _, sd in ipairs({ "Left", "Right" }) do
+        local ai = safe(function() return p["PhysicsHand" .. sd]:GetAnimInstance() end)
+        local ft = valid(ai) and safe(function() return ai.UseFingerTracking end)
+        if ft ~= nil and ft ~= inp["ft" .. sd] then
+            ilog("finger tracking on the %s hand: %s", sd:lower(), ft and "on" or "off")
+            inp["ft" .. sd] = ft
+        end
+    end
 end
 
 -- Take the local avatar off and put it on again (now, or `delay` seconds later).

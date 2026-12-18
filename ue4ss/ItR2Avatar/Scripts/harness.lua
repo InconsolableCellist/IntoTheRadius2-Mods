@@ -1026,6 +1026,41 @@ local function neck_tick()
             if valid(rec.fp) then rec.fp:SetVisibility(false, false) end
             pcall(capture, string.format("%s-neck-%s-front.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X + f.X * 90, Y = h.Y + f.Y * 90, Z = h.Z + 5 }, y + 180, -3, pawn)
             pcall(capture, string.format("%s-neck-%s-side.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X - f.Y * 90, Y = h.Y + f.X * 90, Z = h.Z + 5 }, y - 90, -3, pawn)
+            if cfg.finger_probe == "1" and (q[1] == "ahead" or q[1] == "left 60") then -- does a hand pose reach the avatar?
+                local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+                local function curl(c, b) -- the finger's middle joint bend against its base, degrees
+                    if not valid(c) or not c:DoesSocketExist(FName(b)) then return -1 end
+                    local r = kml:MakeRelativeTransform(c:GetSocketTransform(FName(b), 0), c:GetSocketTransform(FName(c:GetParentBone(FName(b)):ToString()), 0))
+                    local q2 = kml:Quat_Rotator(r.Rotation)
+                    return math.sqrt(q2.Pitch ^ 2 + q2.Yaw ^ 2 + q2.Roll ^ 2)
+                end
+                local hands = {}
+                for _, c in ipairs(FindAllOf("SkeletalMeshComponent") or {}) do
+                    if valid(c) and c:GetOwner() == pawn or (valid(c) and safe(function() return c:GetOwner():GetOwner() == pawn end)) then
+                        local ai = safe(function() return c:GetAnimInstance() end)
+                        local an = valid(ai) and ai:GetClass():GetFName():ToString() or "none"
+                        if q[1] == "ahead" then log("finger probe: mesh %s owner %s anim %s", c:GetFName():ToString(), c:GetOwner():GetFName():ToString(), an) end
+                        if an:find("PhysHands") then hands[#hands + 1] = { c = c, ai = ai } end
+                    end
+                end
+                for _, h in ipairs(hands) do
+                    if q[1] == "ahead" then
+                        log("finger probe: %s UseFingerTracking %s HandAnimState %s IsFistPressed %s", h.c:GetFName():ToString(), tostring(h.ai.UseFingerTracking), tostring(h.ai.HandAnimState), tostring(h.ai.IsFistPressed))
+                    end
+                end
+                local bn = { "index_02_l", "index_02_r", "middle_02_l", "middle_02_r" }
+                local parts = {}
+                for _, b in ipairs(bn) do
+                    local hb = -1
+                    for _, h in ipairs(hands) do local v = curl(h.c, b); if v >= 0 then hb = v end end
+                    parts[#parts + 1] = string.format("%s hand %.0f body %.0f avatar %.0f", b, hb, curl(body, b), curl(rec.comp, b))
+                end
+                log("finger probe %s: %s", q[1] == "ahead" and "before the fist" or "with the fist", table.concat(parts, "; "))
+                if q[1] == "ahead" then
+                    for _, h in ipairs(hands) do pcall(function() h.ai.IsFistPressed = true; h.ai.HandAnimState = 1 end) end
+                    log("finger probe: fist pressed on %d hand anims", #hands)
+                end
+            end
             if cfg.cig_sweep and q[1] == "ahead" then -- mouth placements, each photographed: "fwd,up,side,pitch;..."
                 local i = 0
                 for v in cfg.cig_sweep:gmatch("[^;]+") do
