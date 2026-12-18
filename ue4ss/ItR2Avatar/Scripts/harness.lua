@@ -1312,6 +1312,33 @@ LoopInGameThreadWithDelay(1000, function()
                         log("input %s: %s", ctx, ok and (tostring(e) .. " mappings") or tostring(e))
                     end
                 end
+                if cfg.pointer_test == "1" then -- a laser pointer on its own: does it switch on and report its dot?
+                    local ok, e = pcall(function()
+                        local P = "/Game/ITR2/BPs/Items/Firearms/Attachments/Pointers/BP_Att_Pointer_small_Red"
+                        local path = nil
+                        for _, cand in ipairs({ P, "/Game/ITR2/BPs/Items/Firearms/Attachments/Pointer/BP_Att_Pointer_small_Red", "/Game/ITR2/BPs/Items/Firearms/Attachments/Illumination/BP_Att_Pointer_small_Red" }) do
+                            get_asset(cand .. ".BP_Att_Pointer_small_Red")
+                            if valid(StaticFindObject(cand .. ".BP_Att_Pointer_small_Red_C")) then path = cand; break end
+                        end
+                        if not path then return "class not found" end
+                        local seen = 0
+                        RegisterHook("/Game/ITR2/BPs/Items/Firearms/Attachments/Illumination/BPA_Attachment_Pointer.BPA_Attachment_Pointer_C:UpdateLaser", function(_, loc, _, d)
+                            seen = seen + 1
+                            if seen <= 3 or seen % 300 == 0 then
+                                local l = loc:get()
+                                log("pointer: UpdateLaser #%d at (%.0f %.0f %.0f), %.0f cm", seen, l.X, l.Y, l.Z, d:get())
+                            end
+                        end)
+                        local pl = comp_named(pawn, "VR Replicated Camera"):K2_GetComponentLocation()
+                        local f = pawn:GetActorForwardVector()
+                        local a = spawn(pawn, path .. ".BP_Att_Pointer_small_Red_C", { X = pl.X + f.X * 40, Y = pl.Y + f.Y * 40, Z = pl.Z - 20 }, math.deg(math.atan(f.Y, f.X)))
+                        safe(function() a:K2_GetRootComponent():SetSimulatePhysics(false) end)
+                        local r1 = pcall(function() a:DoChangeState(true) end)
+                        log("pointer: spawned %s at %s, DoChangeState(true) %s, bIsOn %s", a:GetFName():ToString(), path, tostring(r1), tostring(a.bIsOn))
+                        return "ok"
+                    end)
+                    log("pointer test: %s", ok and tostring(e) or tostring(e))
+                end
                 if cfg.cig_test == "1" then -- a cigarette in the mouth slot
                     local ok, e = pcall(function()
                         local pl = pawn:K2_GetActorLocation()
