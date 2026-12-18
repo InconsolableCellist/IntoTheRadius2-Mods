@@ -248,10 +248,15 @@ return function(M)
         -- sounds or showed them up to a second late, 2026-12-17.)
         if cfg.noise_voices then
             if not e.comps or now >= (e.comps_at or 0) then
-                e.comps, e.comps_at = M.components(a, "/Script/Engine.AudioComponent"), now + 3
+                e.comps, e.comps_at = {}, now + 3
+                for _, c in ipairs(M.components(a, "/Script/Engine.AudioComponent")) do
+                    if valid(c) then e.comps[#e.comps + 1] = { actor = c, cls = addr(c:GetClass()) } end
+                end
             end
-            for _, c in ipairs(e.comps) do
-                local name = valid(c) and c:GetFName():ToString() or nil
+            for _, k in ipairs(e.comps) do
+                -- A one-shot's component can be freed within the 3 s: same() as for actors.
+                local c = k.actor
+                local name = same(k) and c:GetFName():ToString() or nil
                 if name and not LOOPS[name] then
                     local o = e.extra[name] or {}
                     e.extra[name] = o
