@@ -62,6 +62,13 @@ L.SPEC = {
     N("call_facing_angle", 30, 5, 90, "How squarely you must face the caller for that."),
     B("call_in_view_marker", true, "A faint thin circle on a caller you are looking at: the only thing ever drawn on something in view."),
 
+    "Route marks",
+    B("route_marks", true, "Hold a laser pointer in your hand (not on a gun), switch it on, pull the trigger: a numbered point everybody with the mod sees."),
+    N("route_max", 9, 1, 9, "How many points each player can set."),
+    N("route_range_meters", 300, 10, 2000, "How far off a point can be set."),
+    N("route_clear_seconds", 1, 0.4, 5, "Holding the trigger this long takes all your points away."),
+    N("route_size", 1, 0.4, 3, "Size of the points."),
+
     "How it looks",
     N("hud_size", 1, 0.3, 3, "Size of arcs and text."),
     N("hud_opacity", 0.5, 0.15, 1, "How solid arcs and text are."),
@@ -451,6 +458,8 @@ end
 L.COLORS = {
     call = { 0.30, 0.90, 1.00 }, noise = { 1.00, 0.50, 0.15 }, urgent = { 1.00, 0.22, 0.18 },
     boss = { 1.00, 0.30, 0.80 }, world = { 0.75, 0.55, 1.00 }, text = { 1.00, 1.00, 1.00 },
+    -- route marks: one colour a player, the same on every PC
+    mark1 = { 0.25, 1.00, 0.45 }, mark2 = { 1.00, 0.85, 0.15 }, mark3 = { 0.35, 0.75, 1.00 }, mark4 = { 1.00, 0.45, 0.85 },
 }
 function L.alpha(now, started, till, opacity, urgent, on_target)
     local age, left, a = now - started, till - now, opacity
@@ -495,12 +504,83 @@ function L.layout(now, cues, head, cfg)
 end
 
 ---------------------------------------------------------------------------------------------
+-- Route marks: { [player id] = { name, list = { pos, ... } } }; a mark's number is its place
+-- in the list, so taking one away counts the later ones down.
+---------------------------------------------------------------------------------------------
+L.MAX_MARKS = 9
+function L.new_marks() return {} end
+function L.mark_color(id) return (math.tointeger(id) or 0) % 4 + 1 end
+-- k: the number it gets (nil: the next). Returns the number, or nil when it does not fit.
+function L.mark_add(store, id, k, pos, name)
+    local p = store[id] or { list = {} }
+    k = k or #p.list + 1
+    if k < 1 or k > L.MAX_MARKS or k > #p.list + 1 then return nil end
+    p.name, p.list[k], store[id] = name or p.name, { x = pos.x, y = pos.y, z = pos.z }, p
+    return k
+end
+function L.mark_erase(store, id, k)
+    local p = store[id]
+    if not p or not p.list[k] then return false end
+    table.remove(p.list, k)
+    if #p.list == 0 then store[id] = nil end
+    return true
+end
+function L.marks_list(store)
+    local out = {}
+    for id, p in pairs(store) do for k, pos in ipairs(p.list) do out[#out + 1] = { id = id, k = k, pos = pos, name = p.name } end end
+    table.sort(out, function(a, b) if a.id ~= b.id then return a.id < b.id end return a.k < b.k end)
+    while #out > 36 do table.remove(out) end
+    return out
+end
+-- What pulling the trigger does: "erase", k when the beam is on one of your marks (they are
+-- seen through walls, so a wall between does not matter), "add", "full", or "none".
+function L.mark_press(list, from, dir, hit, max)
+    local best, best_off = nil, nil
+    for k, p in ipairs(list) do
+        local d = { x = p.x - from.x, y = p.y - from.y, z = p.z - from.z }
+        local along = d.x * dir.x + d.y * dir.y + d.z * dir.z
+        if along > 0.2 then
+            local off = math.sqrt(math.max(0, d.x * d.x + d.y * d.y + d.z * d.z - along * along)) / math.max(0.2, 0.03 * along)
+            if off <= 1 and (not best or off < best_off) then best, best_off = k, off end
+        end
+    end
+    if best then return "erase", best end
+    if not hit then return "none" end
+    if #list >= math.min(max, L.MAX_MARKS) then return "full" end
+    return "add"
+end
+-- A trigger: "press" once when pulled, "hold" once when still pulled `hold` seconds later.
+-- It must have been let go first: one pulled from the start never counts.
+function L.new_trigger() return { down = true, held = true, at = 0 } end
+function L.trigger(t, now, value, hold)
+    if t.down then
+        if value < 0.35 then t.down = false
+        elseif not t.held and now - t.at >= hold then t.held = true; return "hold" end
+    elseif value > 0.65 and now - t.at >= 0.25 then
+        t.down, t.held, t.at = true, false, now
+        return "press"
+    end
+    return nil
+end
+-- How to place a mark's picture: turned to the head, as wide to the eye at any distance.
+function L.mark_view(head, p, size)
+    local x, y, z = head.x - p.x, head.y - p.y, head.z - p.z
+    local flat = math.sqrt(x * x + y * y)
+    local dist = math.sqrt(flat * flat + z * z)
+    return { yaw = math.deg(math.atan(y, x)), pitch = math.deg(math.atan(z, flat)), dist = dist, width = math.max(dist, 0.5) * 0.09 * size }
+end
+
+---------------------------------------------------------------------------------------------
 -- The network protocol. Every message is text starting with the prefix.
 --   client -> host   H|<version>          I have the mod
 --                    C|<n>                I call (n: 0 to 99, counts up)
 --   host -> client   W|<version>|<n>      the host has the mod; n other players have it
 --                    A|<n>|<count>        your call n went to count players
 --                    C|<id>|<n>|<x>|<y>|<z>|<name>   player id calls, from there (cm)
+-- Route marks, from 0.2.0 on (an older mod drops them as bad messages):
+--   client -> host   M|<k>|<x>|<y>|<z>    my mark k is there (cm)
+--                    E|<k>    X           my mark k is gone; all are gone
+--   host -> client   M|<id>|<k>|<x>|<y>|<z>|<name>    E|<id>|<k>    X|<id>
 ---------------------------------------------------------------------------------------------
 L.PFX = "ItR2Vc1|"
 L.MAX_MESSAGE = 200
@@ -523,11 +603,33 @@ function L.msg_relay(id, n, p, name)
     local function cm(v) return string.format("%d", math.floor(v * 100 + 0.5)) end
     return table.concat({ L.PFX .. "C", id, n, cm(p.x), cm(p.y), cm(p.z), L.clean_name(name) }, "|")
 end
+local function cms(p) return string.format("%d|%d|%d", math.floor(p.x * 100 + 0.5), math.floor(p.y * 100 + 0.5), math.floor(p.z * 100 + 0.5)) end
+function L.msg_mark(op, k, pos)
+    if op == "add" then return L.PFX .. "M|" .. k .. "|" .. cms(pos) end
+    return L.PFX .. (op == "erase" and "E|" .. k or "X")
+end
+function L.msg_mark_relay(op, id, k, pos, name)
+    if op == "add" then return L.PFX .. "M|" .. id .. "|" .. k .. "|" .. cms(pos) .. "|" .. L.clean_name(name) end
+    return L.PFX .. (op == "erase" and "E|" .. id .. "|" .. k or "X|" .. id)
+end
+-- Is version a at least b?
+function L.version_at_least(a, b)
+    local x, y = {}, {}
+    for n in tostring(a or ""):gmatch("%d+") do x[#x + 1] = tonumber(n) end
+    for n in b:gmatch("%d+") do y[#y + 1] = tonumber(n) end
+    for i = 1, 3 do if (x[i] or 0) ~= y[i] then return (x[i] or 0) > y[i] end end
+    return true
+end
 local function body(text)
     if type(text) ~= "string" or #text > L.MAX_MESSAGE or text:sub(1, #L.PFX) ~= L.PFX then return nil end
     return text:sub(#L.PFX + 1)
 end
 function L.is_ours(text) return type(text) == "string" and text:sub(1, #L.PFX) == L.PFX end
+local FAR = 10000000 -- cm: 100 km, well beyond any level
+local function place(x, y, z)
+    x, y, z = int(x, -FAR, FAR), int(y, -FAR, FAR), int(z, -FAR, FAR)
+    return x and y and z and { x = x / 100, y = y / 100, z = z / 100 } or nil
+end
 -- What a client may send to the host.
 function L.parse_to_host(text)
     local b = body(text)
@@ -536,10 +638,15 @@ function L.parse_to_host(text)
     if v then return { kind = "hello", version = v } end
     local n = int(b:match("^C|([^|]*)$"), 0, 99)
     if n then return { kind = "call", n = n } end
+    local k, x, y, z = b:match("^M|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+    local pos = place(x, y, z)
+    if int(k, 1, L.MAX_MARKS) and pos then return { kind = "mark", op = "add", k = int(k, 1, L.MAX_MARKS), pos = pos } end
+    k = int(b:match("^E|([^|]*)$"), 1, L.MAX_MARKS)
+    if k then return { kind = "mark", op = "erase", k = k } end
+    if b == "X" then return { kind = "mark", op = "clear" } end
     return nil
 end
 -- What the host may send to a client.
-local FAR = 10000000 -- cm: 100 km, well beyond any level
 function L.parse_to_client(text)
     local b = body(text)
     if not b then return nil end
@@ -553,6 +660,16 @@ function L.parse_to_client(text)
     if id and s and x and y and z then
         return { kind = "call", id = id, n = s, pos = { x = x / 100, y = y / 100, z = z / 100 }, name = L.clean_name(name) }
     end
+    local k
+    id, k, x, y, z, name = b:match("^M|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+    id, k = int(id, 0, 2147483647), int(k, 1, L.MAX_MARKS)
+    local pos = place(x, y, z)
+    if id and k and pos then return { kind = "mark", op = "add", id = id, k = k, pos = pos, name = L.clean_name(name) } end
+    id, k = b:match("^E|([^|]*)|([^|]*)$")
+    id, k = int(id, 0, 2147483647), int(k, 1, L.MAX_MARKS)
+    if id and k then return { kind = "mark", op = "erase", id = id, k = k } end
+    id = int(b:match("^X|([^|]*)$"), 0, 2147483647)
+    if id then return { kind = "mark", op = "clear", id = id } end
     return nil
 end
 

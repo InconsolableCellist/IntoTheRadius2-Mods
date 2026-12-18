@@ -117,6 +117,26 @@ return function(M)
         return { text = w.PlayerName_txt }
     end
 
+    -- What every one of our components gets: the material without a depth test before it is
+    -- finished, and after it, that nothing can touch it.
+    local function look(comp)
+        local mat, mat1 = M.get_asset(NODEPTH), M.get_asset(NODEPTH_ONE)
+        comp.Space, comp.BlendMode, comp.bIsTwoSided = 0, 2, true
+        if valid(mat) then comp.TranslucentMaterial = mat end
+        if valid(mat1) or valid(mat) then comp.TranslucentMaterial_OneSided = valid(mat1) and mat1 or mat end
+        comp.TickWhenOffscreen, comp.bManuallyRedraw = true, true
+        return valid(mat)
+    end
+    local function harmless(comp)
+        comp:SetCollisionEnabled(0)
+        safe(function() comp:SetGenerateOverlapEvents(false) end)
+        safe(function() comp:SetCastShadow(false) end)
+        safe(function() comp:SetOnlyOwnerSee(true) end)
+        safe(function() comp:SetHiddenInSceneCapture(true) end) -- not in scopes or mirrors
+        safe(function() comp:SetTranslucentSortPriority(1000) end)
+        safe(function() comp.TickMode = 1 end)
+    end
+
     -- The level is gone and the HUD with it: let go without touching it.
     function H.forget()
         H.comp, H.widget, H.set, H.visible, H.key, H.confirmed, H.draws_since_show, H.last_text = nil, nil, nil, false, nil, nil, nil, nil
@@ -138,22 +158,11 @@ return function(M)
             Translation = { X = cfg.hud_distance * 100, Y = 0, Z = 0 }, Scale3D = { X = g.scale, Y = g.scale, Z = g.scale } }
         local comp = need(pawn:AddComponentByClass(StaticFindObject("/Script/UMG.WidgetComponent"), true, xf, true), "the HUD component")
         H.comp = comp
-        local mat, mat1 = M.get_asset(NODEPTH), M.get_asset(NODEPTH_ONE)
-        comp.Space, comp.BlendMode, comp.bIsTwoSided = 0, 2, true
-        if valid(mat) then comp.TranslucentMaterial = mat end
-        if valid(mat1) or valid(mat) then comp.TranslucentMaterial_OneSided = valid(mat1) and mat1 or mat end
-        H.on_top = valid(mat)
-        comp.TickWhenOffscreen, comp.bManuallyRedraw = true, true
+        H.on_top = look(comp)
         pawn:FinishAddComponent(comp, true, xf)
         comp:K2_AttachToComponent(cam, FName("None"), 0, 0, 0, false) -- keep the relative place
         -- Nothing may touch it: not bullets, not hands, not the game's menu pointer.
-        comp:SetCollisionEnabled(0)
-        safe(function() comp:SetGenerateOverlapEvents(false) end)
-        safe(function() comp:SetCastShadow(false) end)
-        safe(function() comp:SetOnlyOwnerSee(true) end)
-        safe(function() comp:SetHiddenInSceneCapture(true) end) -- not in scopes or mirrors
-        safe(function() comp:SetTranslucentSortPriority(1000) end)
-        safe(function() comp.TickMode = 1 end)
+        harmless(comp)
         comp:SetDrawSize({ X = PX, Y = PX })
         H.set = H.mode == "arcs" and build_arcs(w, g) or build_text(w, g)
         H.geo, H.widget = g, w
@@ -211,6 +220,10 @@ return function(M)
         return true
     end
     local function round(v, to) return math.floor(v / to + 0.5) * to end
+
+    -- For the route marks, which are drawn the same way.
+    H.NODEPTH = NODEPTH
+    H.kit = { need = need, bar = bar, group = group, text_block = text_block, look = look, harmless = harmless, set_text = set_text, tint = tint, show = show }
 
     -- shapes from L.layout, lines from L.flash_tick.
     function H.draw(shapes, lines, now, cfg)

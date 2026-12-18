@@ -14,6 +14,8 @@
 --   near = 12              then, every 20 s, stand this many metres from the nearest enemy
 --   near_kind = mimic      only that kind; shoot = 1 makes the nearest mimic fire
 --   panel_spawn = <row>    spawn this row of the test panel's enemy list instead
+--   route = 1              the route marks: a real laser pointer before you, taken as held;
+--                          the trigger is played, OnUsed called as the game's trigger would
 --   report = 5             seconds between reports (0 = none)
 --   cycles = 5             level changes: from the save to the main menu and back, this often
 --   quit_after = 180       quit the game after this many seconds
@@ -190,6 +192,56 @@ if cfg.shoot then
         at(17 + 20 * i, "picture", function() picture("gunfire" .. i) end)
         at(18 + 20 * i, "stop", function() if valid(who) then who:StopFire() end end)
     end
+end
+if cfg.route == "1" then
+    local K, ptr, pull = M.marks, nil, 0
+    local yaw0
+    local function aim(deg, pitch)
+        ptr:K2_SetActorRotation({ Pitch = pitch or -8, Yaw = yaw0 + deg, Roll = 0 }, true)
+        local _, _, hit = K.trace(M.pawn(), ptr)
+        log("route: aimed %d deg, hits %s", deg, hit and M.L.where(M.head(), hit) or "nothing")
+    end
+    at(4, "route: the pointer", function()
+        log("route: real hands: left %s, right %s; triggers %s %s", tostring(valid(M.pawn().LeftMotionController)), tostring(valid(M.pawn().RightMotionController)),
+            tostring(M.pawn().TriggerAlphaLeft), tostring(M.pawn().TriggerAlphaRight))
+        K.look(M.pawn()) -- the real look at the real (empty) hands, for its errors
+        local P = "/Game/ITR2/BPs/Items/Firearms/Attachments/Illumination/BP_Att_Pointer_small_Red.BP_Att_Pointer_small_Red"
+        M.get_asset(P)
+        local cls = StaticFindObject(P .. "_C")
+        if not valid(cls) then for _, d in ipairs({ "Pointers", "Pointer" }) do local q = P:gsub("Illumination", d); M.get_asset(q); if not valid(cls) then cls = StaticFindObject(q .. "_C") end end end
+        local h, a = M.head(), M.pawn():K2_GetActorLocation()
+        yaw0 = math.deg(math.atan(h.flat.y, h.flat.x))
+        local xf = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = h.x * 100 + h.flat.x * 40, Y = h.y * 100 + h.flat.y * 40, Z = h.z * 100 - 25 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+        local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+        ptr = gs:BeginDeferredActorSpawnFromClass(M.pawn(), cls, xf, 1, nil, 0)
+        gs:FinishSpawningActor(ptr, xf, 0)
+        safe(function() ptr:K2_GetRootComponent():SetSimulatePhysics(false) end)
+        ptr:DoChangeState(true)
+        local on = ptr.bIsOn
+        ptr:OnUsed(); local after = ptr.bIsOn
+        ptr:OnUsed()
+        log("route: laser %s, after OnUsed %s, after another %s", tostring(on), tostring(after), tostring(ptr.bIsOn))
+        if ptr.bIsOn ~= true then ptr:DoChangeState(true) end
+        K.look = function() if valid(ptr) then K.held.right = K.held.right or { actor = ptr, addr = M.addr(ptr), cls = M.addr(ptr:GetClass()) } end end
+        M.trigger = function(_, side) return side == "right" and pull or 0 end
+    end)
+    local t = 6
+    for i, d in ipairs({ -25, -8, 10, 25 }) do
+        at(t, "route: aim " .. d, function() aim(d) end)
+        at(t + 0.5, "route: pull", function() pull = 1; ptr:OnUsed() end)
+        at(t + 1, "route: let go", function() pull = 0; log("route: laser after the mark: %s", tostring(ptr.bIsOn)) end)
+        t = t + 2
+    end
+    at(t, "picture of four points", function() picture("route4") end)
+    at(t + 3, "route: aim at the second", function() aim(-8) end)
+    at(t + 3.5, "route: pull", function() pull = 1; ptr:OnUsed() end)
+    at(t + 4, "route: let go", function() pull = 0 end)
+    at(t + 5, "picture: three left", function() picture("route3") end)
+    at(t + 8, "another player's", function() local p = M.head(); K.receive("add", 258, 1, { x = p.x + p.flat.x * 6, y = p.y + p.flat.y * 6, z = p.z - 0.5 }, "Friend") end)
+    at(t + 9, "picture: two players", function() picture("route-two") end)
+    at(t + 12, "route: hold", function() aim(40); pull = 1 end)
+    at(t + 14, "route: let go", function() pull = 0 end)
+    at(t + 15, "picture: only the other's", function() picture("route-cleared"); log("route: %s", K.line()) end)
 end
 if cfg.panel_spawn then at(6, "panel spawn", function() panel():SpawnEnemiesByString(cfg.panel_spawn) end) end
 if cfg.spawn then

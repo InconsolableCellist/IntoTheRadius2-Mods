@@ -132,6 +132,23 @@ call_facing_angle = 30
 # A faint thin circle on a caller you are looking at: the only thing ever drawn on something in view. (on or off)
 call_in_view_marker = on
 
+# ---- Route marks ----
+
+# Hold a laser pointer in your hand (not on a gun), switch it on, pull the trigger: a numbered point everybody with the mod sees. (on or off)
+route_marks = on
+
+# How many points each player can set. (1 to 9)
+route_max = 9
+
+# How far off a point can be set. (10 to 2000)
+route_range_meters = 300
+
+# Holding the trigger this long takes all your points away. (0.4 to 5)
+route_clear_seconds = 1
+
+# Size of the points. (0.4 to 3)
+route_size = 1
+
 # ---- How it looks ----
 
 # Size of arcs and text. (0.3 to 3)

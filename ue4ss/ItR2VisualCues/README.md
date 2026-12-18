@@ -1,6 +1,6 @@
 # VisualCues for Into the Radius 2
 
-Version 0.1.0. Run in the game without a headset; not yet tried in VR or with a second
+Version 0.2.0. Run in the game without a headset; not yet tried in VR or with a second
 player (see the end).
 
 For Deaf and hard-of-hearing players. It shows, quietly and at the edge of your view, what a
@@ -42,6 +42,21 @@ Double-click the **left thumbstick**. Every other player with the mod sees where
   toggles running and the right click opens the in-game menu; on the Index the right one jumps. The mod cannot and does not stop that: a
   double click on the left stick toggles running twice, which leaves it as it was. `status.md` lists the game's
   bindings once the mod has read them. `call_press = hold` is the other choice.
+
+## Route marks
+
+Show a plan instead of saying it. Take one of the game's **laser pointers** (a weapon attachment)
+in your hand, not on a gun, and switch it on:
+
+- **Trigger**: a numbered point where the dot is: 1, 2, 3, up to 9 (`route_max`).
+- **Trigger on one of your points**: it goes, and the later ones count down.
+- **Hold the trigger for a second**: all of yours go.
+- **Trigger at the sky**: nothing is marked; the game's own trigger works as ever (it may
+  switch the laser off).
+
+Every player with the mod sees the points, through walls, with their distance. Each player has
+a colour. They go when you leave the level or the game. The host needs version 0.2.0 too;
+otherwise only you see your points, and the mod says so.
 
 ## Install
 
@@ -92,4 +107,4 @@ In the game (2026-12-14, flat window, Forest zone, with and without ItR2Avatar):
 real fragments and creeps (steps, running, voices, attacks, idle sound); a mimic's shots were
 recognised, though it stood in view, where no arc belongs. 24 level changes without an error. The
 Lua takes about 0.1 ms a frame, and 0.7 ms ten times a second (5 to 10 ms at worst). Not seen yet: the headset
-picture, a call between two PCs, the boss, anomalies, mission items, a real tide.
+picture, the route marks (2026-12-18: offline only so far), a call between two PCs, the boss, anomalies, mission items, a real tide.

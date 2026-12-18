@@ -4,13 +4,13 @@
 --
 -- The parts: logic.lua (angles, arcs, gesture, protocol, settings; no game calls, tested
 -- offline), sounds.lua (what the game is playing), hud.lua (the panel in front of the eyes),
--- net.lua (calls), this file (the game's objects, keys, desktop panel, files, the loops).
+-- net.lua (calls), marks.lua (route marks), this file (the game's objects, keys, desktop panel, files, the loops).
 --
 -- All work runs on the game thread. LoopAsync runs its callback on UE4SS's own thread, and
 -- two threads in one Lua state crashed the game (avatar mod, 2026-12-13): never use it here.
 -- The game's input is only read, never blocked or changed.
 
-local VERSION = "0.1.0"
+local VERSION = "0.2.0"
 local NAME = "ItR2 VisualCues"
 local TAG = "[ItR2VisualCues] "
 local MODDIR = (debug.getinfo(1, "S").source:match("^@(.*[\\/])") or ""):gsub("[Ss]cripts[\\/]$", "")
@@ -122,6 +122,7 @@ local function to_list(arr)
     elseif arr ~= nil then safe(function() arr:ForEach(function(_, e) add(e) end) end) end
     return out
 end
+M.to_list = to_list
 function M.components(actor, class)
     local cls = StaticFindObject(class)
     return valid(cls) and to_list(safe(function() return actor:K2_GetComponentsByClass(cls) end)) or {}
@@ -335,6 +336,11 @@ M.on_sent = function(count)
     if S.call_sent_flash then L.flash(lines, now, "Call sent", "call", 1.2) end
     if S.call_haptics and last_hand then buzz(last_hand, true); buzz_till = { now + 0.15, last_hand } end
 end
+M.flash = function(now, text, color, seconds) L.flash(lines, now, text, color, seconds) end
+M.buzz_once = function(hand) buzz(hand, true); buzz_till = { os.clock() + 0.08, hand } end
+local MARKS = part("marks")(M)
+M.marks, M.trigger = MARKS, MARKS.trigger -- the harness may replace the trigger
+M.on_new_level(MARKS.forget)
 local NET = part("net")(M)
 M.NET = NET
 NET.install()
@@ -500,6 +506,7 @@ local function panel_lines()
         "Headset: " .. (head and H.state or "waiting for a level"),
         "Net: " .. NET.line(),
         "Call: " .. (S.call and call_gesture() or "off"),
+        "Route: " .. MARKS.line(),
         S.keys and "Ctrl+Shift+ 1 test arc  2 call  3 fake call" or nil,
     }
 end
@@ -600,10 +607,15 @@ local drawn_at = -1
 local function frame()
     local now = os.clock()
     stick_tick(now)
+    if S.enabled then run("route input", MARKS.input, now, pawn) end
     if buzz_till and now >= buzz_till[1] then buzz(buzz_till[2], false); buzz_till = nil end
     if now - drawn_at < 0.033 then return end
     drawn_at = now
     L.flash_tick(lines, now)
+    if MARKS.any() or MARKS.shown ~= 0 and MARKS.shown then -- once more after the last one went
+        read_head()
+        run("route marks", MARKS.draw, now, head, pawn)
+    end
     local busy = next(noise.entries) ~= nil or next(points.list) ~= nil or #lines > 0
     if not busy or not S.enabled then
         if H.visible then H.draw({}, {}, now, S) end
@@ -636,6 +648,7 @@ local function poll()
     if not head then return end
     local now = os.clock()
     if tick % 50 == 3 then run("hooks", W.hook_up) end
+    if tick % 2 == 1 then run("route hands", MARKS.look, pawn) end
     if tick % 100 == 13 then run("mappings", read_mappings) end
     if tick % (10 * slow) == 1 and (S.noise or S.boss) then run("find enemies", W.refresh_enemies) end
     if tick % (10 * slow) == 2 then refresh_players() end

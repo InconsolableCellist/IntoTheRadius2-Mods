@@ -211,6 +211,41 @@ for _ = 1, 10 do if L.allow(b, 0, 1, 3) then ok = ok + 1 end end
 check("rate limit: three at once", ok, 3)
 check("rate limit: one more a second later", L.allow(b, 1, 1, 3), true)
 
+-- Route marks
+do
+    local st, at0, fw = L.new_marks(), { x = 0, y = 0, z = 1 }, { x = 1, y = 0, z = 0 }
+    check("marks: the first is 1", L.mark_add(st, 5, nil, { x = 10, y = 0, z = 1 }, "Ann"), 1)
+    check("marks: then 2", L.mark_add(st, 5, nil, { x = 0, y = 10, z = 1 }), 2)
+    check("marks: no gaps", L.mark_add(st, 5, 4, { x = 0, y = 0, z = 0 }), nil)
+    check("marks: aimed at one, it goes", select(2, L.mark_press(st[5].list, at0, fw, { x = 30, y = 0, z = 1 }, 9)), 1)
+    check("marks: just beside it, a new one", L.mark_press(st[5].list, at0, { x = 0.995, y = 0.0998, z = 0 }, { x = 30, y = 3, z = 1 }, 9), "add")
+    check("marks: one behind you is not aimed at", L.mark_press({ { x = -5, y = 0, z = 1 } }, at0, fw, { x = 3, y = 0, z = 1 }, 9), "add")
+    check("marks: the sky", L.mark_press({}, at0, fw, nil, 9), "none")
+    check("marks: no more than the setting", L.mark_press({ { x = 0, y = 9, z = 0 } }, at0, fw, { x = 3, y = 0, z = 1 }, 1), "full")
+    L.mark_erase(st, 5, 1)
+    check("marks: the later one counts down", L.marks_list(st)[1].k .. " " .. L.marks_list(st)[1].pos.y, "1 10")
+    L.mark_erase(st, 5, 1)
+    check("marks: none left", next(st), nil)
+    local t, got = L.new_trigger(), {}
+    for _, e in ipairs({ { 1, 1 }, { 2, 1 }, { 3, 0 }, { 4, 1 }, { 4.5, 1 }, { 5.1, 1 }, { 7, 1 }, { 8, 0.5 }, { 9, 0 }, { 10, 0.5 }, { 11, 1 }, { 11.1, 0 } }) do
+        local x = L.trigger(t, e[1], e[2], 1); if x then got[#got + 1] = x .. e[1] end
+    end
+    check("trigger: pulled from the start does not count; press, hold once, press", table.concat(got, " "), "press4 hold5.1 press11")
+    near("marks: turned to the head", L.mark_view({ x = 0, y = 0, z = 1 }, { x = 10, y = 0, z = 1 }, 1).yaw, 180)
+    near("marks: twice as far, twice as wide", L.mark_view(at0, { x = 20, y = 0, z = 1 }, 1).width, 2 * L.mark_view(at0, { x = 10, y = 0, z = 1 }, 1).width)
+    local m = L.parse_to_host(L.msg_mark("add", 3, { x = -12.345, y = 6, z = 0.5 }))
+    check("marks: to the host and back", m.op .. m.k, "add3"); near("marks: where", m.pos.x, -12.35, 0.011)
+    check("marks: erase", L.parse_to_host(L.msg_mark("erase", 2)).k, 2)
+    check("marks: clear", L.parse_to_host(L.msg_mark("clear")).op, "clear")
+    m = L.parse_to_client(L.msg_mark_relay("add", 257, 3, { x = 1, y = 2, z = 3 }, "a|b"))
+    check("marks: relay", m.id .. m.k .. m.name .. m.pos.z, "2573a b3.0")
+    check("marks: relay erase", L.parse_to_client(L.msg_mark_relay("erase", 257, 3)).k, 3)
+    check("marks: relay clear", L.parse_to_client(L.msg_mark_relay("clear", 257)).id, 257)
+    for _, bad in ipairs({ "M|0|1|1|1", "M|10|1|1|1", "M|1|1|1", "M|1|x|1|1", "M|1|99999999999|1|1", "E|0", "E|", "X|1" }) do check("marks: host refuses " .. bad, L.parse_to_host("ItR2Vc1|" .. bad), nil) end
+    for _, bad in ipairs({ "M|1|0|1|1|1|x", "M|1|1|1|1|nan|x", "E|1", "X|", "X" }) do check("marks: client refuses " .. bad, L.parse_to_client("ItR2Vc1|" .. bad), nil) end
+    check("versions", tostring(L.version_at_least("0.2.0", "0.2.0")) .. tostring(L.version_at_least("0.1.9", "0.2.0")) .. tostring(L.version_at_least("1.0.0", "0.2.0")), "truefalsetrue")
+end
+
 ---------------------------------------------------------------------------------------------
 -- Part 2: the whole mod against a stand-in for the game
 ---------------------------------------------------------------------------------------------
@@ -307,6 +342,12 @@ local function new_world(tag, authority, opts)
     for _, f in ipairs({ "OnStartFire", "OnStartBurstFire", "OnStopFire", "Multicast_Reload" }) do static(W2 .. f, "Function") end
     for _, f in ipairs({ "PlaySoundAtLocation", "SpawnSoundAtLocation", "SpawnSoundAttached" }) do static("/Script/Engine.GameplayStatics:" .. f, "Function") end
     w.MIMIC, w.statics = W2, statics
+    static("/Script/Engine.Default__KismetSystemLibrary", "Lib", { LineTraceSingle = function(_, ctx, from, to, _, _, _, _, hit)
+        assert(OBJ[ctx].live, "dead context")
+        if not w.dot then return false end
+        hit.ImpactPoint = V(w.dot.x, w.dot.y, w.dot.z)
+        return true
+    end })
 
     -- The player: a pawn with a VR camera, looking along +x from (0, 0).
     function w.pawn(pid, name, x, y, yaw)
@@ -326,6 +367,7 @@ local function new_world(tag, authority, opts)
                     SetGenerateOverlapEvents = function() end, SetCastShadow = function() end, SetOnlyOwnerSee = function() end, SetHiddenInSceneCapture = function() end, SetTranslucentSortPriority = function() end,
                     SetDrawSize = function(_, s) o.size = s end, SetWidget = function(_, wd) o.widget = wd end, SetVisibility = function(_, v) o.visible = v end, IsVisible = function() return o.visible end,
                     RequestRedraw = function() o.redraws = o.redraws + 1 end, GetRenderTarget = function() return obj("RT") end, GetMaterialInstance = function() return obj("MID") end,
+                    K2_SetWorldLocationAndRotation = function(_, at, rot) o.at, o.rot = at, rot end, SetWorldScale3D = function(_, s) o.scale = s.X end,
                     K2_DestroyComponent = function() OBJ[c].live = false end })
                 o.obj = c
                 w.comps[#w.comps + 1] = o
@@ -333,6 +375,35 @@ local function new_world(tag, authority, opts)
             end, FinishAddComponent = function() end })
         p.obj, p.ps, p.cam, p.pid, p.name = u, ps, cam, pid, name
         return p
+    end
+    -- A laser pointer in the right hand, as the game has it: its trigger switches the laser.
+    function w.pointer(p)
+        local path = "/Game/ITR2/BPs/Items/Firearms/Attachments/Illumination/BPA_Attachment_Pointer.BPA_Attachment_Pointer_C"
+        local cls = statics[path] or static(path)
+        local q = { dir = { 1, 0 } }
+        q.obj = obj("BP_Att_Pointer_small_Red_C", { bIsOn = true, IsA = function(_, c) return c == cls end, K2_GetActorLocation = function() return V(p.x, p.y, 1) end,
+            GetActorForwardVector = function()
+                local d = w.dot or { x = p.x + 1, y = p.y, z = 1 }
+                local x, y, z = d.x - p.x, d.y - p.y, d.z - 1
+                local l = math.sqrt(x * x + y * y + z * z)
+                return { X = x / l, Y = y / l, Z = z / l }
+            end,
+            OnUsed = function(u) OBJ[u].f.bIsOn = not OBJ[u].f.bIsOn; q.used = (q.used or 0) + 1 end, DoChangeState = function(u, v) OBJ[u].f.bIsOn = v end })
+        q.held = true
+        OBJ[p.obj].f.TriggerAlphaRight, OBJ[p.obj].f.TriggerAlphaLeft = 0.0, 0.0
+        OBJ[p.obj].f.RightMotionController = obj("Grip", { GetGrippedActors = function(_, out) if q.held then out[1] = { get = function() return q.obj end } end end })
+        OBJ[p.obj].f.LeftMotionController = obj("Grip", { GetGrippedActors = function() end })
+        function q.pull(v) OBJ[p.obj].f.TriggerAlphaRight = v; if v == 1 and q.toggles then OBJ[q.obj].f.OnUsed(q.obj) end end
+        return q
+    end
+    -- The route marks showing: "number distance" from their texts.
+    function w.points()
+        local out = {}
+        for _, c in ipairs(w.comps) do
+            if c.at and c.visible and OBJ[c.obj].live then out[#out + 1] = string.format("%.0f,%.0f", c.at.X / 100, c.at.Y / 100) end
+        end
+        table.sort(out)
+        return table.concat(out, " ")
     end
     function w.pc(p, is_local)
         local u
@@ -451,7 +522,7 @@ local w = new_world("solo", true)
 local me = w.pawn(256, "Deaf Fox", 0, 0)
 w.pawns, w.pcs = { me.obj }, { w.pc(me, true) }
 w.start()
-check("starts and says so", w.has("ItR2 VisualCues 0%.1%.0 loaded"), 1)
+check("starts and says so", w.has("ItR2 VisualCues 0%.2%.0 loaded"), 1)
 check("writes settings.txt when it is missing", w.files[ROOT .. "/settings.txt"], L.default_settings_text())
 run({ w }, 3)
 no_errors(w, "three quiet seconds without an error")
@@ -462,7 +533,7 @@ check("desktop panel is up", w.panel ~= nil, true)
 local slot = OBJ[OBJ[OBJ[w.panel].f.PlayerName_txt].f.GetParent()].f.GetParent()
 slot = OBJ[OBJ[slot].f.Slot].calls
 check("at the bottom left", slot.SetAnchors[1].Minimum.X .. " " .. slot.SetAnchors[1].Minimum.Y .. ", " .. slot.SetPosition[1].X .. " " .. slot.SetPosition[1].Y, "0 1, 12 -12")
-check("with the version", OBJ[OBJ[w.panel].f.PlayerName_txt].calls.SetText[1]:match("^[^\n]+"), "ItR2 VisualCues 0.1.0")
+check("with the version", OBJ[OBJ[w.panel].f.PlayerName_txt].calls.SetText[1]:match("^[^\n]+"), "ItR2 VisualCues 0.2.0")
 -- A mimic behind you
 local voice, gun = audio("AttachedSound"), audio("FireAudio")
 local render = obj("BPC_AIActionRender_C", { AttachedSound = voice.obj, ActionRenderInfo = { ActionTag = { TagName = fname("None") }, RandSoundsArrayIndex = 0 } })
@@ -649,6 +720,56 @@ check("harness: the HUD was drawn", x.has("HUD drawn"), 1)
 check("harness: no error of its own", x.has("harness: error"), 0)
 -- (the pictures and the spawn need the real engine: the stand-in has neither)
 
+-- Route marks, alone
+wipe_widgets()
+x = new_world("route", true)
+me = x.pawn(1, "X", 0, 0)
+x.pawns, x.pcs = { me.obj }, { x.pc(me, true) }
+x.start(); run({ x }, 2)
+local q = x.pointer(me)
+local function pull(seconds) q.pull(1); run({ x }, seconds or 0.1); q.pull(0); run({ x }, 0.3) end
+q.pull(1); run({ x }, 1); q.pull(0); run({ x }, 0.5)
+x.dot = { x = 20, y = 0, z = 0 }
+check("route: a trigger pulled to pick it up marks nothing", x.points(), "")
+pull()
+check("route: a point where the dot is", x.points(), "20,0")
+near("route: turned to you", math.abs(x.comps[#x.comps].rot.Yaw), 180)
+near("route: its size", x.comps[#x.comps].scale * 192 / 100, 20.1 * 0.09, 0.05)
+x.dot = { x = 0, y = 30, z = 0 }; pull()
+check("route: the second", x.points(), "0,30 20,0")
+q.toggles = true
+x.dot = { x = 15, y = 15, z = 0 }; pull()
+check("route: the trigger also switches the laser: still a point", x.points(), "0,30 15,15 20,0")
+check("route: and the laser is on again", OBJ[q.obj].f.bIsOn, true)
+x.dot = { x = 20, y = 0, z = 0 }; pull()
+check("route: aimed at the first, it goes", x.points(), "0,30 15,15")
+check("route: said so", x.has("Route: point 1 taken away"), 1)
+x.dot = nil; pull()
+check("route: at the sky the game switches it off, and it stays off", OBJ[q.obj].f.bIsOn, false)
+x.dot = { x = 5, y = 5, z = 0 }; pull()
+check("route: the pull that switches it on marks nothing", x.points() .. tostring(OBJ[q.obj].f.bIsOn), "0,30 15,15true")
+pull(1.3)
+check("route: holding takes them all away", x.points(), "")
+for i = 1, 11 do x.dot = { x = 10 * math.cos(i / 2), y = 10 * math.sin(i / 2), z = 0 }; pull() end
+check("route: nine at most", select(2, x.points():gsub(",", "")), 9)
+q.held = false; run({ x }, 0.5); x.dot = { x = -3, y = 0, z = 0 }; pull()
+check("route: put away, the trigger is the game's alone", select(2, x.points():gsub(",", "")), 9)
+local gone = {}
+for _, c in ipairs(x.comps) do gone[#gone + 1] = c.obj end
+gone[#gone + 1] = q.obj; gone[#gone + 1] = me.obj; gone[#gone + 1] = me.cam; gone[#gone + 1] = x.pcs[1]
+for _, o in ipairs(gone) do OBJ[o].reused = 0 end
+me = x.pawn(1, "X", 0, 0)
+x.pawns, x.pcs = { me.obj }, { x.pc(me, true) }
+run({ x }, 3)
+touched = 0
+for _, o in ipairs(gone) do touched = touched + OBJ[o].reused; OBJ[o].reused = nil; OBJ[o].live = false end
+check("route: gone with the level", x.points(), "")
+check("route: and nothing of it touched", touched, 0)
+q = x.pointer(me); run({ x }, 0.5)
+x.dot = { x = 8, y = 0, z = 0 }; pull()
+check("route: the next level starts at 1", x.points(), "8,0")
+no_errors(x, "route: no errors")
+
 -- Three PCs: a host and two clients with the mod, and a guest without it
 local function net_game(host_has_mod)
     wipe_widgets()
@@ -693,8 +814,8 @@ end
 local all, go = net_game(true)
 local H, A, B, G = all[1], all[2], all[3], all[4]
 go(6)
-check("net: the host knows both", H.has("has VisualCues 0%.1%.0"), 2)
-check("net: the client knows the host", A.has("The host has VisualCues 0%.1%.0: calls work"), 1)
+check("net: the host knows both", H.has("has VisualCues 0%.2%.0"), 2)
+check("net: the client knows the host", A.has("The host has VisualCues 0%.2%.0: calls work"), 1)
 local function double(y) for _ = 1, 2 do y.down.ValveIndex_Left_Thumbstick_Click = true; go(0.06); y.down.ValveIndex_Left_Thumbstick_Click = nil; go(0.1) end end
 double(A); go(0.5)
 check("net: a client's call reaches the host", H.has("Call received from Ann e, 20%.%d m, behind"), 1)
@@ -719,8 +840,25 @@ check("net: rubbish and the avatar mod's messages are ignored", H.has("Call rece
 local quiet = A.sent
 go(120)
 check("net: two quiet minutes cost a client two messages at most", A.sent - quiet <= 2, true)
+-- Route marks over the net
+local qa, qh = A.pointer(A.me), H.pointer(H.me)
+go(0.5)
+local function shoot(y, q, px, py, s) y.dot = { x = px, y = py, z = 0 }; q.pull(1); go(s or 0.1); q.pull(0); go(0.4) end
+shoot(A, qa, 40, 3); shoot(A, qa, 50, 9)
+check("route net: the client sees its own", A.points(), "40,3 50,9")
+check("route net: so does the host", H.points(), "40,3 50,9")
+check("route net: and the other client", B.points(), "40,3 50,9")
+check("route net: with the name", B.has("Route: Ann e marked point 2"), 1)
+shoot(H, qh, 0, 70)
+check("route net: the host's reaches both", A.points() .. "/" .. B.points(), "0,70 40,3 50,9/0,70 40,3 50,9")
+shoot(A, qa, 40, 3)
+check("route net: one taken away is gone everywhere", H.points() .. "/" .. B.points(), "0,70 50,9/0,70 50,9")
+shoot(H, qh, 0, -70, 1.4)
+check("route net: holding clears only your own", A.points() .. "/" .. B.points() .. "/" .. H.points(), "50,9/50,9/50,9")
+check("route net: the guest without the mod got nothing", G.got, nil)
 OBJ[H.pc2].live = false
 go(2)
+check("route net: who leaves takes his points along", H.points() .. B.points(), "")
 check("net: a player who left is forgotten", H.files[ROOT .. "/status.md"]:find("1 other player with VisualCues", 1, true) ~= nil or (go(6) or H.files[ROOT .. "/status.md"]:find("1 other player with VisualCues", 1, true) ~= nil), true)
 for _, y in ipairs({ H, A, B }) do no_errors(y, "net: no errors on " .. y.tag:gsub("%c", "")) end
 -- The host without the mod
@@ -732,6 +870,10 @@ check("no mod on the host: the call says why", A.has("not sent, no answer from t
 check("no mod on the host: the panel says so", OBJ[OBJ[A.panel].f.PlayerName_txt].calls.SetText[1]:find("CALLS DO NOT WORK HERE", 1, true) ~= nil, true)
 go(95)
 check("no mod on the host: few messages in two minutes", A.sent <= 9, true)
+local qn = A.pointer(A.me); go(0.5); local sent = A.sent
+A.dot = { x = 4, y = 4, z = 0 }; qn.pull(1); go(0.2); qn.pull(0); go(0.3)
+check("no mod on the host: you still see your own point", A.points(), "4,4")
+check("no mod on the host: it says only you do, and sends nothing", A.has("the host needs VisualCues") + (A.sent - sent), 1)
 no_errors(A, "no mod on the host: no errors")
 
 print(string.format("%d checks, %d failures", n, fails))
