@@ -512,9 +512,11 @@ end
 -- them where your head really is.
 local SLOTS = {
     { key = "helmet", field = "HeadSlotSocket", bones = { "Head" } },
-    -- tip: on the bone, moved this far (cm) along the slot's forward: Tongue3 is deep in a
-    -- muzzle, and a cigarette there was hidden inside it (measured 2026-12-17)
-    { key = "mouth", field = "MouthSlotSocket", bones = { "Tongue3", "Tongue2", "Tongue1", "Jaw" }, tip = 6 },
+    -- tip: from the bone, cm forward, up and to the side in the slot's frame, then pitched
+    -- (degrees). Tongue3 is deep in a muzzle: a cigarette there was hidden inside it; the
+    -- user marked where it belongs, at the lower lip toward the corner, angled down
+    -- (2026-12-17).
+    { key = "mouth", field = "MouthSlotSocket", bones = { "Tongue3", "Tongue2", "Tongue1", "Jaw" }, tip = { 3, -3, 1.5, -20 } },
 }
 
 local function slot_bone(rec, sl)
@@ -550,11 +552,27 @@ local function slot_follow(rec, on)
             local g_on_a = { Rotation = g.Rotation, Translation = a.Translation, Scale3D = { X = 1, Y = 1, Z = 1 } }
             local w = kml:ComposeTransforms(rel_g, g_on_a)
             local bt = rec.comp:GetSocketTransform(FName(bn), 0)
-            if sl.tip then
+            if sl.tip then -- on the bone, moved in the slot's own frame, then pitched
+                local o = {}
+                for i, k in ipairs({ "forward", "up", "side", "pitch" }) do o[i] = tonumber(cfg[sl.key .. "_" .. k] or "") or sl.tip[i] end
                 local fw = kml:TransformDirection(w, { X = 1, Y = 0, Z = 0 })
-                local tip = tonumber(cfg[sl.key .. "_forward"] or "") or sl.tip
+                local sd = kml:TransformDirection(w, { X = 0, Y = 1, Z = 0 })
+                local zx = kml:TransformDirection(w, { X = 0, Y = 0, Z = 1 })
+                -- the mouth slot's Z points down on the game body (measured): "up" is whichever
+                -- way of it points up in the world
+                local up = zx.Z >= 0 and zx or { X = -zx.X, Y = -zx.Y, Z = -zx.Z }
                 local p = bt.Translation
-                w = { Rotation = w.Rotation, Translation = { X = p.X + fw.X * tip, Y = p.Y + fw.Y * tip, Z = p.Z + fw.Z * tip }, Scale3D = w.Scale3D }
+                -- droop: forward turned toward down by the angle, Z with it
+                local a = math.rad(-o[4])
+                local c, sn = math.cos(a), math.sin(a)
+                local nx = { X = fw.X * c - up.X * sn, Y = fw.Y * c - up.Y * sn, Z = fw.Z * c - up.Z * sn }
+                local nu = { X = up.X * c + fw.X * sn, Y = up.Y * c + fw.Y * sn, Z = up.Z * c + fw.Z * sn }
+                local nz = zx.Z >= 0 and nu or { X = -nu.X, Y = -nu.Y, Z = -nu.Z }
+                local rot = kml:Conv_RotatorToQuaternion(kml:MakeRotFromXZ(nx, nz))
+                w = { Rotation = rot, Scale3D = w.Scale3D, Translation = {
+                    X = p.X + fw.X * o[1] + up.X * o[2] + sd.X * o[3],
+                    Y = p.Y + fw.Y * o[1] + up.Y * o[2] + sd.Y * o[3],
+                    Z = p.Z + fw.Z * o[1] + up.Z * o[2] + sd.Z * o[3] } }
             end
             local rel = kml:MakeRelativeTransform(w, bt)
             rec.slots[sl.key] = { parent = parent, rel = hs:GetRelativeTransform(), rel_a = rel, bone = bn, fixes = 0 }

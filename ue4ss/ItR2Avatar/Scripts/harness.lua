@@ -1237,6 +1237,32 @@ LoopInGameThreadWithDelay(1000, function()
                     end)
                     log("helmet test: %s", ok and ("on, " .. tostring(e and e:GetFName():ToString())) or tostring(e))
                 end
+                if cfg.input_probe == "1" then -- every key mapping of the game's input contexts
+                    for _, ctx in ipairs({ "RadiusInputContext_Common", "RadiusInputContext_RightHanded", "RadiusInputContext_LeftHanded" }) do
+                        local ok, e = pcall(function()
+                            local imc = get_asset("/Game/ITR2/Configurations/Input/" .. ctx .. "." .. ctx)
+                            local maps = safe(function() return imc:GetMappings() end)
+                            if not maps or not maps.GetArrayNum then maps = imc.Mappings end
+                            local n = 0
+                            for i = 1, maps:GetArrayNum() do
+                                local m = maps[i]
+                                local act = safe(function() return m.Action:GetFName():ToString() end) or "?"
+                                local key = safe(function() return m.Key.KeyName:ToString() end) or "?"
+                                local extra = {}
+                                for _, f in ipairs({ "Triggers", "Modifiers" }) do
+                                    safe(function()
+                                        local arr = m[f]
+                                        for j = 1, arr:GetArrayNum() do extra[#extra + 1] = f:sub(1, 1) .. ":" .. arr[j]:GetClass():GetFName():ToString() end
+                                    end)
+                                end
+                                n = n + 1
+                                log("input %s: %s <- %s %s", ctx, act, key, table.concat(extra, " "))
+                            end
+                            return n
+                        end)
+                        log("input %s: %s", ctx, ok and (tostring(e) .. " mappings") or tostring(e))
+                    end
+                end
                 if cfg.cig_test == "1" then -- a cigarette in the mouth slot
                     local ok, e = pcall(function()
                         local pl = pawn:K2_GetActorLocation()
