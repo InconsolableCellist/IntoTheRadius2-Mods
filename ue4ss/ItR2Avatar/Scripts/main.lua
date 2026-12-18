@@ -1007,6 +1007,7 @@ local function face(rec, c, inst, now, dt)
         f.gyaw = math.max(-EYE_YAW, math.min(EYE_YAW, f.gyaw))
         f.gpitch = math.max(-EYE_PITCH, math.min(EYE_PITCH, f.gpitch))
     end
+    if cfg and cfg.eye_yaw then f.gyaw, f.gpitch = tonumber(cfg.eye_yaw) or 0, tonumber(cfg.eye_pitch) or 0 end -- the harness holds them
     -- Saccades: most of the way in a frame or two.
     local ke = math.min(1, dt * 30)
     f.yaw = f.yaw + (f.gyaw - f.yaw) * ke
