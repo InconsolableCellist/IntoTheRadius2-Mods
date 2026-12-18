@@ -72,6 +72,16 @@ local function valid(o)
     return ok and r == true
 end
 
+-- An object's name, or nil. UE4SS's GetFName reads the object without checking it: on an
+-- empty material slot (nil from GetMaterial while the game swaps the gloves' materials at a
+-- level change) it crashed the game natively, past any pcall (2026-12-17, twice: 19:56 and
+-- 20:08, both in UE4SS's GetFName, reading address 0x18). Every name goes through here.
+local function fname(o)
+    if not valid(o) then return nil end
+    local ok, n = pcall(function() return o:GetFName():ToString() end)
+    return ok and n or nil
+end
+
 local function get_asset(path)
     local o = safe(function() return StaticFindObject(path) end)
     if valid(o) then return o end
@@ -352,10 +362,10 @@ local function comp_named(actor, name)
         -- A cached component can be gone while a pawn of the same name exists (a new level,
         -- a respawn): then the actor is looked up again.
         if not valid(c) then comp_cache[key] = nil; return comp_named(actor, name) end
-        if c:GetFName():ToString() == name then return c end
+        if fname(c) == name then return c end
     end
     for _, c in ipairs(components_of(actor, "/Script/Engine.ActorComponent")) do
-        if c:GetFName():ToString() == name then return c end
+        if fname(c) == name then return c end
     end
     return nil
 end
@@ -412,7 +422,7 @@ local function dress(skc, preset)
             end
         end
     end
-    vlog("dress %s: %d slots, %d textures", skc:GetFName():ToString(), n, loaded)
+    vlog("dress %s: %d slots, %d textures", tostring(fname(skc)), n, loaded)
 end
 
 ---------------------------------------------------------------------------------------------
@@ -434,9 +444,9 @@ end
 local function glove_signature(c)
     local names = {}
     for i = 0, (safe(function() return c:GetNumMaterials() end) or 0) - 1 do
-        names[#names + 1] = safe(function() return c:GetMaterial(i):GetFName():ToString() end) or ""
+        names[#names + 1] = fname(safe(function() return c:GetMaterial(i) end)) or ""
     end
-    return names, table.concat(names, "|") .. "|" .. tostring(safe(function() return c.SkeletalMeshAsset:GetFName():ToString() end))
+    return names, table.concat(names, "|") .. "|" .. tostring(fname(safe(function() return c.SkeletalMeshAsset end)))
 end
 
 local function glove_sections(c, show)
@@ -612,11 +622,11 @@ local function slots_keep(rec, frame)
         if valid(hs) then
             local par = hs:GetAttachParent()
             local sock = safe(function() return hs:GetAttachSocketName():ToString() end)
-            if not (valid(par) and par:GetFName():ToString() == rec.comp:GetFName():ToString() and sock == st.bone) then
+            if not (valid(par) and fname(par) == fname(rec.comp) and sock == st.bone) then
                 st.fixes = st.fixes + 1
                 if st.fixes <= 5 or st.fixes % 100 == 0 then
                     log("%s slot of %s was moved to %s (%s), back on the avatar's %s (%d times)", sl.key, rec.player or "a player",
-                        tostring(safe(function() return par:GetFName():ToString() end)), tostring(sock), st.bone, st.fixes)
+                        tostring(fname(par)), tostring(sock), st.bone, st.fixes)
                 end
                 if valid(par) then st.parent = par end
                 if hs:K2_AttachToComponent(rec.comp, FName(st.bone), 2, 2, 2, false) then
@@ -632,8 +642,8 @@ local function slots_keep(rec, frame)
     local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
     local r = kml:MakeRelativeTransform(item:GetTransform(), rec.comp:GetSocketTransform(FName("Head"), 0))
     local t, q = r.Translation, kml:Quat_Rotator(r.Rotation)
-    if not h.item or h.item.name ~= item:GetFName():ToString() then
-        h.item = { name = item:GetFName():ToString(), t = t, q = { q.Pitch, q.Yaw, q.Roll }, logged = -1e9 }
+    if not h.item or h.item.name ~= fname(item) then
+        h.item = { name = fname(item), t = t, q = { q.Pitch, q.Yaw, q.Roll }, logged = -1e9 }
         return
     end
     local d = math.sqrt((t.X - h.item.t.X) ^ 2 + (t.Y - h.item.t.Y) ^ 2 + (t.Z - h.item.t.Z) ^ 2)
@@ -1643,10 +1653,10 @@ local function style_panel(w)
     local b = safe(function() return w.PlayerName_txt end)
     for _ = 1, 6 do
         if not valid(b) then break end
-        if b:GetClass():GetFName():ToString() == "Border" then break end
+        if fname(b:GetClass()) == "Border" then break end
         b = safe(function() return b:GetParent() end)
     end
-    if valid(b) and b:GetClass():GetFName():ToString() == "Border" then
+    if valid(b) and fname(b:GetClass()) == "Border" then
         safe(function() b:SetBrushColor({ R = 0, G = 0, B = 0, A = 0.6 }) end)
         safe(function() b:SetPadding({ Left = 10, Top = 6, Right = 10, Bottom = 6 }) end)
         local slot = safe(function() return b.Slot end)
@@ -1656,7 +1666,7 @@ local function style_panel(w)
             safe(function() slot:SetPosition({ X = 12, Y = 12 }) end)
             safe(function() slot:SetAutoSize(true) end)
         end
-        vlog("panel: border slot %s", valid(slot) and slot:GetClass():GetFName():ToString() or "none")
+        vlog("panel: border slot %s", valid(slot) and fname(slot:GetClass()) or "none")
     end
 end
 
