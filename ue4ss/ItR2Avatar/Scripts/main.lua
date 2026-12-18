@@ -133,10 +133,14 @@ net = on
 
 # More detail in the session log (on or off).
 log_verbose = off
+
+# Log the thumbsticks and what crouch, run and jump do (on or off): for controllers whose
+# stick does not work as it should. At most 300 lines a session.
+input_log = on
 ]]
 local S_DEFAULTS = { avatar = "auto", enabled = "on", overlay = "on", first_person_body = "full",
     hide_head = "on", tpose_rebind = "on", net = "on", log_verbose = "off", scale = "1.0", material = "game",
-    elbows = "natural", hand_anchor = "on" }
+    elbows = "natural", hand_anchor = "on", input_log = "on" }
 
 local function read_file(path)
     local f = io.open(path, "r")
@@ -514,9 +518,10 @@ local SLOTS = {
     { key = "helmet", field = "HeadSlotSocket", bones = { "Head" } },
     -- tip: from the bone, cm forward, up and to the side in the slot's frame, then pitched
     -- (degrees). Tongue3 is deep in a muzzle: a cigarette there was hidden inside it; the
-    -- user marked where it belongs, at the lower lip toward the corner, angled down
-    -- (2026-12-17).
-    { key = "mouth", field = "MouthSlotSocket", bones = { "Tongue3", "Tongue2", "Tongue1", "Jaw" }, tip = { 3, -3, 1.5, -20 } },
+    -- user marked where it belongs, at the lower lip toward the corner, angled down, and
+    -- then said it should start inside the muzzle (2026-12-17): eight placements were
+    -- photographed; this one has the filter inside and the cigarette leaving at the lip.
+    { key = "mouth", field = "MouthSlotSocket", bones = { "Tongue3", "Tongue2", "Tongue1", "Jaw" }, tip = { 0, -1.5, 1.5, -15 } },
 }
 
 local function slot_bone(rec, sl)
@@ -648,6 +653,8 @@ local function gloves_recheck(rec)
     end
 end
 M.gloves_recheck = gloves_recheck
+M.slot_follow = function(rec, on) slot_follow(rec, on) end
+M.set_cfg = function(k, v) cfg[k] = v end
 
 local function show(rec, on)
     rec.shown = on
@@ -1032,6 +1039,90 @@ end
 local function local_rec()
     for key, rec in pairs(APPLIED) do if rec.is_local and valid(rec.pawn) then return rec, key end end
     return nil
+end
+
+-- Input log. A friend's Valve Index stick did nothing when pushed down (the user,
+-- 2026-12-17). The game's mappings for Index (right-handed) put crouch on the right
+-- stick's Y and also run-toggle, with a "pressed" trigger, which fires on how far the
+-- stick moves either way: pushing down may toggle run as well as crouch. Logged every
+-- 250 ms: crouch and sprint changes and each stick crossing half way, with the stick
+-- values; Oculus keys too, to compare; and the game's crouch, run and jump actions.
+local INPUT_KEYS = { "ValveIndex_Left_Thumbstick_Y", "ValveIndex_Right_Thumbstick_Y", "OculusTouch_Left_Thumbstick_Y", "OculusTouch_Right_Thumbstick_Y" }
+local INPUT_EVENTS = { crouch = "InpActEvt_IA_Crouch_Toggle_K2Node_EnhancedInputActionEvent_19",
+    run = "InpActEvt_IA_Run_Toggle_K2Node_EnhancedInputActionEvent_31", jump = "InpActEvt_IA_Jump_K2Node_EnhancedInputActionEvent_20" }
+local inp = { lines = 0, hooked = false, side = {}, last = {}, held = {} }
+local function ilog(fmt, ...)
+    if inp.lines >= 300 then return end
+    inp.lines = inp.lines + 1
+    log("input: " .. fmt .. (inp.lines == 300 and " (input log full)" or ""), ...)
+end
+local function input_state(pawn)
+    local parts = {}
+    local pc = safe(function() return pawn:GetController() end)
+    if valid(pc) then
+        for _, k in ipairs(INPUT_KEYS) do
+            local v = safe(function() return pc:GetInputAnalogKeyState({ KeyName = FName(k) }) end)
+            if v and math.abs(v) > 0.05 then parts[#parts + 1] = string.format("%s %+.2f", k:gsub("_Thumbstick_Y", ""), v) end
+        end
+    end
+    local mv = safe(function() return pawn.RadiusPlayerMovement end)
+    return string.format("sticks Y [%s], crouching %s (wants %s), sprinting %s", table.concat(parts, ", "),
+        tostring(safe(function() return mv:IsCrouching() end)), tostring(safe(function() return pawn.bWantsToCrouch end)),
+        tostring(safe(function() return mv:IsSprinting() end))), parts
+end
+-- The game's crouch, run and jump events, as the input system calls them (post-hooks:
+-- the state after the game handled the action).
+local function input_hooks()
+    if cfg.input_hooks == "0" then log("input: hooks off (input_hooks = 0)"); return end
+    local base = "/Game/ITR2/BPs/Player/BP_RadiusPlayerCharacter_Gameplay.BP_RadiusPlayerCharacter_Gameplay_C:"
+    for name, fn in pairs(INPUT_EVENTS) do
+        local ok, e = pcall(RegisterHook, base .. fn, function() end, function(self)
+            local p = self:get()
+            if not valid(p) or not p:IsLocallyControlled() then return end
+            local now = os.clock()
+            -- held actions fire every frame: one line, then a count when it stops
+            if inp.held[name] and now - inp.held[name].t < 0.3 then
+                inp.held[name].t, inp.held[name].n = now, inp.held[name].n + 1
+                return
+            end
+            inp.held[name] = { t = now, n = 1 }
+            ilog("%s action; %s", name, (input_state(p)))
+        end)
+        if not ok then log("input: hook %s failed: %s", name, tostring(e)) end
+    end
+end
+
+local function input_tick()
+    if S.input_log == "off" or inp.lines >= 300 then return end
+    local rec = local_rec()
+    if not rec then return end
+    if not inp.hooked then
+        inp.hooked = true
+        local ok, e = pcall(input_hooks)
+        log("input: logging the sticks, crouch/run/jump and crouch/sprint changes (input_log = on)%s", ok and "" or (": " .. tostring(e)))
+    end
+    local p = rec.pawn
+    local line, parts = input_state(p)
+    local mv = safe(function() return p.RadiusPlayerMovement end)
+    local st = { crouch = safe(function() return mv:IsCrouching() end), sprint = safe(function() return mv:IsSprinting() end) }
+    for k, v in pairs(st) do
+        if inp.last[k] ~= nil and v ~= inp.last[k] then ilog("%s now %s; %s", k, tostring(v), line) end
+        inp.last[k] = v
+    end
+    local pc = safe(function() return p:GetController() end)
+    if valid(pc) then
+        for _, k in ipairs(INPUT_KEYS) do
+            local v = safe(function() return pc:GetInputAnalogKeyState({ KeyName = FName(k) }) end) or 0
+            local sd = v <= -0.5 and "down" or v >= 0.5 and "up" or nil
+            if sd ~= inp.side[k] then
+                if sd then ilog("%s pushed %s (%+.2f)", k, sd, v) end
+                inp.side[k] = sd
+            end
+        end
+    end
+    for name, h in pairs(inp.held) do
+        if h.n > 1 and os.clock() - h.t > 0.3 then ilog("%s action held %d frames", name, h.n); h.n = 1 end
+    end
 end
 
 -- Take the local avatar off and put it on again (now, or `delay` seconds later).
@@ -1546,6 +1637,7 @@ LoopInGameThreadWithDelay(250, function()
         if tick % 4 == 0 then panel_update() end
         if tick % 20 == 0 then write_status() end
         if tick % 120 == 40 then local ok2, e2 = pcall(posture_log); if not ok2 then vlog("posture: %s", tostring(e2)) end end
+        do local ok2, e2 = pcall(input_tick); if not ok2 and not inp.err then inp.err = true; log("input: tick error: %s", tostring(e2)) end end
         if tick % 8 == 5 then
             for _, rec in pairs(APPLIED) do
                 if not rec.none then local ok2, e2 = pcall(gloves_recheck, rec); if not ok2 then vlog("gloves: %s", tostring(e2)) end end

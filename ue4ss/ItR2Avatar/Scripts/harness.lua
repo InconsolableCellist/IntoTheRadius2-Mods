@@ -1026,6 +1026,20 @@ local function neck_tick()
             if valid(rec.fp) then rec.fp:SetVisibility(false, false) end
             pcall(capture, string.format("%s-neck-%s-front.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X + f.X * 90, Y = h.Y + f.Y * 90, Z = h.Z + 5 }, y + 180, -3, pawn)
             pcall(capture, string.format("%s-neck-%s-side.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X - f.Y * 90, Y = h.Y + f.X * 90, Z = h.Z + 5 }, y - 90, -3, pawn)
+            if cfg.cig_sweep and q[1] == "ahead" then -- mouth placements, each photographed: "fwd,up,side,pitch;..."
+                local i = 0
+                for v in cfg.cig_sweep:gmatch("[^;]+") do
+                    i = i + 1
+                    local o = {}
+                    for x in v:gmatch("[^,]+") do o[#o + 1] = x end
+                    for j, k in ipairs({ "mouth_forward", "mouth_up", "mouth_side", "mouth_pitch" }) do M.set_cfg(k, o[j]) end
+                    M.slot_follow(rec, false); M.slot_follow(rec, true)
+                    log("cig sweep %d: %s", i, v)
+                    pcall(capture, string.format("%s-sweep%d-cig.png", cfg.shotname, i), { X = h.X - f.Y * 45, Y = h.Y + f.X * 45, Z = h.Z + 2 }, y - 90, -3, nil)
+                    pcall(capture, string.format("%s-sweep%d-cigf.png", cfg.shotname, i), { X = h.X + f.X * 40 - f.Y * 25, Y = h.Y + f.Y * 40 + f.X * 25, Z = h.Z + 2 }, y + 180 + 32, -3, nil)
+                    pcall(capture, string.format("%s-sweep%d-cigb.png", cfg.shotname, i), { X = h.X + f.X * 30 - f.Y * 30, Y = h.Y + f.Y * 30 + f.X * 30, Z = h.Z - 12 }, y + 180 + 45, 20, nil)
+                end
+            end
             if cfg.cig_test == "1" then -- the muzzle from the side and from the front-left, everything drawn
                 pcall(capture, string.format("%s-neck-%s-cig.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X - f.Y * 45, Y = h.Y + f.X * 45, Z = h.Z + 2 }, y - 90, -3, nil)
                 pcall(capture, string.format("%s-neck-%s-cigf.png", cfg.shotname, q[1]:gsub(" ", "")), { X = h.X + f.X * 40 - f.Y * 25, Y = h.Y + f.Y * 40 + f.X * 25, Z = h.Z + 2 }, y + 180 + 32, -3, nil)
