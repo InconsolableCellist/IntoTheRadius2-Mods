@@ -1000,8 +1000,9 @@ local function face(rec, c, inst, now, dt)
             f.gpitch = math.deg(math.asin(math.max(-1, math.min(1, fdot(d, up) / l))))
             f.next_glance = now + 1.5 + math.random() * 2.5
         else
-            f.gyaw = (math.random() * 2 - 1) * 12
-            f.gpitch = (math.random() * 2 - 1) * 6 - 2
+            -- Wide enough to read as a look (the user preferred 25 deg to 12, 2026-12-17).
+            f.gyaw = (math.random() * 2 - 1) * 25
+            f.gpitch = (math.random() * 2 - 1) * 9 - 2
             f.next_glance = now + 0.8 + math.random() * 2.2
         end
         f.gyaw = math.max(-EYE_YAW, math.min(EYE_YAW, f.gyaw))
