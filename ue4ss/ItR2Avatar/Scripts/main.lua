@@ -960,7 +960,7 @@ local function face_hooks(now)
     if not FACE.relay_hook then
         FACE.relay_hook = pcall(RegisterHook, base .. "Client_ReceiveVoiceFromServer", function(self, src)
             if S.face == "off" then return end
-            local ok, a = pcall(function() return src:get():GetAddress() end)
+            local ok, a = pcall(function() local m = src:get(); return valid(m) and m:GetAddress() end)
             if ok and a and a ~= 0 then FACE.mic_t[a] = os.clock() end
         end)
     end
