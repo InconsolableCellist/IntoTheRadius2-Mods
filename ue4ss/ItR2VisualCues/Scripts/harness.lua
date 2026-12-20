@@ -88,6 +88,39 @@ local function picture(tag)
     log("picture written: %s", name)
 end
 
+-- The world as the eye sees it, with the route marks in it: a scene capture at the head, since
+-- the engine's screenshot command writes nothing in this game. HDR values (the file is an EXR:
+-- scripts/exr.py). The marks keep out of captures in play; here they are let in for one.
+local world_cap, world_rt = nil, nil
+local function world_picture(tag)
+    local pc, h, krl = M.local_pc(), M.head(), StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
+    if not pc or not h then log("world picture %s: no head", tag); return end
+    if not valid(world_rt) then world_rt = krl:CreateRenderTarget2D(pc, 1280, 720, 2, { R = 0, G = 0, B = 0, A = 1 }, false, false) end
+    local loc = { X = h.x * 100, Y = h.y * 100, Z = h.z * 100 }
+    local yaw = math.deg(math.atan(h.flat.y, h.flat.x))
+    if not valid(world_cap) then
+        local a = math.rad(yaw) / 2
+        local xf = { Rotation = { X = 0, Y = 0, Z = math.sin(a), W = math.cos(a) }, Translation = loc, Scale3D = { X = 1, Y = 1, Z = 1 } }
+        local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+        world_cap = gs:BeginDeferredActorSpawnFromClass(pc, StaticFindObject("/Script/Engine.SceneCapture2D"), xf, 1, nil, 0)
+        gs:FinishSpawningActor(world_cap, xf, 0)
+        local c = world_cap.CaptureComponent2D
+        c.bCaptureEveryFrame, c.bCaptureOnMovement, c.CaptureSource, c.FOVAngle, c.TextureTarget = false, false, 2, 80, world_rt
+        safe(function()
+            local pp = c.PostProcessSettings
+            pp.bOverride_AutoExposureMinBrightness, pp.bOverride_AutoExposureMaxBrightness = 1, 1
+            pp.AutoExposureMinBrightness, pp.AutoExposureMaxBrightness = 1, 1
+            c.PostProcessBlendWeight = 1
+        end)
+    end
+    for _, m in pairs(M.marks.pool) do if valid(m.comp) then m.comp:SetHiddenInSceneCapture(false); m.comp:SetOnlyOwnerSee(false) end end
+    world_cap:K2_SetActorLocationAndRotation(loc, { Pitch = -8, Yaw = yaw, Roll = 0 }, false, {}, true)
+    world_cap.CaptureComponent2D:CaptureScene()
+    local name = "vc-" .. os.date("%H%M%S") .. "-" .. tag .. "-world.exr"
+    krl:ExportRenderTarget(pc, world_rt, [[C:\dev\itr2-mod\shots]], name)
+    log("world picture written: %s", name)
+end
+
 local spawned = nil
 local ENEMY = {
     mimic = "/Game/ITR2/BPs/AI/Enemies/Mimic/BP_RadiusNPCCharacterMimicAssault.BP_RadiusNPCCharacterMimicAssault_C",
@@ -232,16 +265,16 @@ if cfg.route == "1" then
         at(t + 1, "route: let go", function() pull = 0; log("route: laser after the mark: %s", tostring(ptr.bIsOn)) end)
         t = t + 2
     end
-    at(t, "picture of four points", function() picture("route4") end)
+    at(t, "picture of four points", function() world_picture("route4") end)
     at(t + 3, "route: aim at the second", function() aim(-8) end)
     at(t + 3.5, "route: pull", function() pull = 1; ptr:OnUsed() end)
     at(t + 4, "route: let go", function() pull = 0 end)
-    at(t + 5, "picture: three left", function() picture("route3") end)
-    at(t + 8, "another player's", function() local p = M.head(); K.receive("add", 258, 1, { x = p.x + p.flat.x * 6, y = p.y + p.flat.y * 6, z = p.z - 0.5 }, "Friend") end)
-    at(t + 9, "picture: two players", function() picture("route-two") end)
+    at(t + 5, "picture: three left", function() world_picture("route3") end)
+    at(t + 8, "another player's", function() local p, me = M.head(), M.pc_pid(M.local_pc()); log("route: my player id %s, the other's %s", tostring(me), tostring(me + 1)); K.receive("add", me + 1, 1, { x = p.x + p.flat.x * 6, y = p.y + p.flat.y * 6, z = p.z - 0.5 }, "Friend") end)
+    at(t + 9, "picture: two players", function() world_picture("route-two"); local l = K.line(); log("route: %s: %s", l, l == "3 of yours, 1 of others" and "AS EXPECTED" or "WRONG") end)
     at(t + 12, "route: hold", function() aim(40); pull = 1 end)
     at(t + 14, "route: let go", function() pull = 0 end)
-    at(t + 15, "picture: only the other's", function() picture("route-cleared"); log("route: %s", K.line()) end)
+    at(t + 15, "picture: only the other's", function() world_picture("route-cleared"); local l = K.line(); log("route: %s: %s", l, l == "0 of yours, 1 of others" and "AS EXPECTED" or "WRONG") end)
 end
 if cfg.panel_spawn then at(6, "panel spawn", function() panel():SpawnEnemiesByString(cfg.panel_spawn) end) end
 if cfg.spawn then
@@ -258,7 +291,7 @@ local pawn_at, cam = nil, nil
 local cycle, WAIT = 0, tonumber(cfg.settle or "20") or 20
 local arrived = cfg.zone == nil
 local level_at, reported, continued, quitting = nil, 0, false, false
-M.on_new_level(function() level_at, pawn_at, cam, spawned = nil, nil, nil, nil end)
+M.on_new_level(function() world_cap, world_rt = nil, nil; level_at, pawn_at, cam, spawned = nil, nil, nil, nil end)
 LoopInGameThreadWithDelay(500, function()
     local ok, err = pcall(function()
         local now = os.clock()
