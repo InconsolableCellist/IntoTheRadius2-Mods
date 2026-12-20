@@ -10,7 +10,7 @@
 --   spawn = mimic          or fragment, creep: one enemy 10 m behind you, walked toward you,
 --                          then made to shoot (mimic). Host or single player only.
 --   zone = Forest          first go to this zone with the game's own test panel (Forest,
---                          Peninsula, Town, Hub); the script and the rest run there
+--                          Peninsula, Town, Hub; others, such as Factory, by map name); the script and the rest run there
 --   near = 12              then, every 20 s, stand this many metres from the nearest enemy
 --   near_kind = mimic      only that kind; shoot = 1 makes the nearest mimic fire
 --   panel_spawn = <row>    spawn this row of the test panel's enemy list instead
@@ -21,6 +21,13 @@
 --   quit_after = 180       quit the game after this many seconds
 -- Every line it writes starts with "harness:" and goes to UE4SS.log and the session log.
 local M = ...
+-- The game's 1.3 beta gave CreateRenderTarget2D one parameter more; UE4SS wants the exact number.
+local function new_target(krl, pc)
+    local black = { R = 0, G = 0, B = 0, A = 1 }
+    local ok, rt = pcall(function() return krl:CreateRenderTarget2D(pc, 1280, 720, 2, black, false, false) end)
+    if ok then return rt end
+    return krl:CreateRenderTarget2D(pc, 1280, 720, 2, black, false, false, false)
+end
 local safe, valid, W, H = M.safe, M.valid, M.W, M.H
 local function log(f, ...) M.log("harness: " .. f, ...) end
 local cfg = {}
@@ -95,7 +102,7 @@ local world_cap, world_rt = nil, nil
 local function world_picture(tag)
     local pc, h, krl = M.local_pc(), M.head(), StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
     if not pc or not h then log("world picture %s: no head", tag); return end
-    if not valid(world_rt) then world_rt = krl:CreateRenderTarget2D(pc, 1280, 720, 2, { R = 0, G = 0, B = 0, A = 1 }, false, false) end
+    if not valid(world_rt) then world_rt = new_target(krl, pc) end
     local loc = { X = h.x * 100, Y = h.y * 100, Z = h.z * 100 }
     local yaw = math.deg(math.atan(h.flat.y, h.flat.x))
     if not valid(world_cap) then
@@ -174,7 +181,10 @@ local function travel()
         local f = "BndEvt__WBP_CheatPanel_Button_" .. cfg.zone .. "_K2Node_ComponentBoundEvent_" .. n .. "_OnButtonClickedEvent__DelegateSignature"
         if valid(StaticFindObject(w:GetClass():GetFullName():match(" (.+)$") .. ":" .. f)) then w[f](w); log("travel to %s", cfg.zone); return end
     end
-    log("travel: no button for %s", cfg.zone)
+    -- zones without a button (Factory, 1.3): the panel's own level list, then the plain map
+    local map = "/Game/ITR2/Levels/_GameplayLevels/" .. cfg.zone .. "/L_" .. cfg.zone
+    log("travel: no button for %s, opening %s", cfg.zone, map)
+    console("open " .. map)
 end
 local function go_near()
     local head, pawn = M.head(), M.pawn()
