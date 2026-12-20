@@ -6,6 +6,7 @@
 -- 2026-12-19). A likely reason, not proven: a VR pawn's location need not be where the head is.
 -- So the radius is raised right before the game's check reads it. Nothing else is changed, no
 -- object is kept, and nothing runs at any other time.
+local VERSION = "0.1.0"
 local RADIUS_CM = 1000
 
 local NAME = "[ItR2BedFix] "
