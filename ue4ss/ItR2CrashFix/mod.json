@@ -1,0 +1,6 @@
+{
+  "name": "CrashFix",
+  "author": "Foxipso",
+  "about": "Avoids a crash in the game's own code for distant scenery.",
+  "readme": "README.md"
+}
