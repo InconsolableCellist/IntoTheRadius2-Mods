@@ -1,16 +1,16 @@
--- ItR2 CrashFix 0.1.0: keeps the game off its cached HLOD visibility code, which crashes.
+-- ItR2 CrashFix 0.1.1: keeps the game off its cached HLOD visibility code, which crashes.
 --
 -- A player's crash report (2026-12-19, 23:28:56) ends on the render thread in the engine's
 -- FLODSceneTree::UpdateVisibilityStates, reading address 8: an entry the code had just listed
 -- was not found in the studio's cache. That cache is used only when the console variable
 -- CM.r.Visibility.HLODUpdateVisibilityStates.Method is 1 ("Default UE with cache"). The game's
--- own DefaultEngine.ini says 0 ("Default UE"), so something in the game raises it while playing;
--- what does is not known.
+-- own DefaultEngine.ini says 0 ("Default UE"), yet it reads 1 from the startup level on
+-- (measured 2026-12-19, through the menu and six hub loads); what raises it is not known.
 --
--- The game's SetMethodAndCleanCache command changes it on the render thread, between frames,
--- at "code" priority. Setting the variable from the console afterwards outranks that, so a
--- later change by the game should be refused. The value is read back every second in case not.
-local VERSION = "0.1.0"
+-- The game's SetMethodAndCleanCache command changes it on the render thread, between frames.
+-- The same command with 1 still gets through after "Method 0" from the console (measured), so
+-- the value is read back every second and set again.
+local VERSION = "0.1.1"
 local BASE = "CM.r.Visibility.HLODUpdateVisibilityStates."
 
 local function log(s, ...) print("[ItR2CrashFix] " .. string.format(s, ...) .. "\n") end
