@@ -61,10 +61,10 @@ fn open_folder(p: &Path) -> Result<()> {
 /// The newest of our packages in Downloads that has something newer than what is installed.
 fn look_in_downloads(game: &Game) -> Option<Plan> {
     let mut zips: Vec<_> = std::fs::read_dir(home("Downloads")).ok()?.flatten().map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("ItR2Mods")))
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("ItR2")))
         .collect();
     zips.sort_by_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
-    zips.iter().take(3).filter_map(|p| game.plan(p).ok()).find(|p| p.newer() && !p.older())
+    zips.iter().take(12).filter_map(|p| game.plan(p).ok()).find(|p| p.newer() && !p.older())
 }
 
 struct App {
@@ -75,6 +75,8 @@ struct App {
     message: Option<(String, Color32)>,
     /// A package waiting for a yes.
     plan: Option<Plan>,
+    /// More packages dropped together, offered one after the other.
+    queue: Vec<PathBuf>,
     found: Option<Plan>,
     search: Option<Receiver<Option<Plan>>>,
     ask_undo: bool,
@@ -85,7 +87,7 @@ struct App {
 
 impl App {
     fn new(game: Option<Game>, backups: PathBuf) -> App {
-        let mut a = App { game: None, mods: vec![], running: false, refreshed: Instant::now(), message: None, plan: None, found: None, search: None, ask_undo: false, backups, shot: None, frames: 0 };
+        let mut a = App { game: None, mods: vec![], running: false, refreshed: Instant::now(), message: None, plan: None, queue: vec![], found: None, search: None, ask_undo: false, backups, shot: None, frames: 0 };
         if let Some(g) = game {
             a.use_game(g);
         }
@@ -141,7 +143,7 @@ impl App {
         if let Some(g) = &self.game {
             match g.plan(zip) {
                 Ok(p) => (self.plan, self.message) = (Some(p), None),
-                Err(e) => self.check(Err(e)),
+                Err(e) => self.check(Err(e.context(zip.file_name().unwrap_or_default().to_string_lossy().into_owned()))),
             }
         }
     }
@@ -247,7 +249,7 @@ impl App {
             let name = p.zip.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let zip = p.zip.clone();
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(GREEN, format!("Update in your Downloads: {name}"));
+                ui.colored_label(GREEN, format!("New in your Downloads: {name}"));
                 if ui.button("Look at it").clicked() {
                     self.offer(&zip);
                 }
@@ -315,7 +317,7 @@ impl App {
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!self.running && a + r > 0, egui::Button::new(RichText::new("Install").strong())).clicked() {
                         if let Some(g) = &self.game {
-                            let res = g.install(&p, &self.backups).map(|()| "Installed. Your settings are kept.".to_owned());
+                            let res = g.install(&p, &self.backups).map(|()| format!("{} is installed. Your settings are kept.", p.zip.file_name().unwrap_or_default().to_string_lossy()));
                             self.say(res);
                             self.search_downloads();
                         }
@@ -398,10 +400,9 @@ impl eframe::App for App {
         } else if self.search.is_some() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
-        let dropped = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).next());
-        if let Some(p) = dropped
-            && self.plan.is_none()
-        {
+        self.queue.extend(ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>()));
+        if self.plan.is_none() && !self.queue.is_empty() {
+            let p = self.queue.remove(0);
             self.offer(&p);
         }
         let hover = ctx.input(|i| !i.raw.hovered_files.is_empty());
@@ -409,7 +410,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             self.header(ui);
             if hover {
-                ui.colored_label(GREEN, "Drop the package to install it.");
+                ui.colored_label(GREEN, "Drop the mod zips to install them.");
             }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.mod_list(ui));
         });
