@@ -1,6 +1,6 @@
 # ItR2 Avatars
 
-Version 0.2.3. Swaps the player bodies in Into the Radius 2 for After the Fall avatars. Three come with it:
+Version 0.2.4. Swaps the player bodies in Into the Radius 2 for After the Fall avatars. Three come with it:
 Rex, RexFTSPSlessmaterialslots and VoltexRex. A test build: if something looks wrong, we want to
 hear about it. How to install: `HOW-TO-INSTALL.md`.
 
@@ -72,7 +72,7 @@ Start the game from Steam as usual. Once you are in a level, a small dark panel
 appears in the **top left corner of the game window on your monitor**. It does
 not appear in the headset. It looks like this:
 
-    ItR2 Avatars 0.2.3
+    ItR2 Avatars 0.2.4
     You: Rex_Quest_12_No_Feathers_Modified_FurCheeks
     F2 next avatar   F3 avatar on/off   T-pose 1.5 s: rebuild
     Net: synced through the host

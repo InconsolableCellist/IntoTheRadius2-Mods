@@ -8,6 +8,13 @@
 --   shotname=s10  spawn_standin=1  cam_z=165  close_menu=1  fp=1  gearfit=1
 --   script=1   scripted F2/F3, avatars.txt edit, faked late-join name and T-pose
 local M = ...
+-- The game's 1.3 beta gave CreateRenderTarget2D one parameter more; UE4SS wants the exact number.
+local function new_target(krl, pc)
+    local black = { R = 0, G = 0, B = 0, A = 1 }
+    local ok, rt = pcall(function() return krl:CreateRenderTarget2D(pc, 1280, 720, 2, black, false, false) end)
+    if ok then return rt end
+    return krl:CreateRenderTarget2D(pc, 1280, 720, 2, black, false, false, false)
+end
 local log, safe, valid, get_asset, comp_named = M.log, M.safe, M.valid, M.get_asset, M.comp_named
 local cfg = {}
 -- The second game copy (C:\dev\itr2-mod\game2, the network test client) has its own file.
@@ -79,7 +86,7 @@ local function capture(filename, loc, yaw, pitch, only_actor)
     local pc = FindFirstOf("PlayerController")
     local krl = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
     if not valid(capture_rt) then
-        capture_rt = krl:CreateRenderTarget2D(pc, 1280, 720, 2, { R = 0, G = 0, B = 0, A = 1 }, false, false)
+        capture_rt = new_target(krl, pc)
     end
     if not valid(capture_actor) then
         capture_actor = spawn(pc, "/Script/Engine.SceneCapture2D", loc, yaw)
@@ -334,7 +341,7 @@ local function fp_shot(idx)
     if not valid(cam) then log("fp: no camera"); return end
     local pc = FindFirstOf("PlayerController")
     local krl = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
-    if not valid(capture_rt) then capture_rt = krl:CreateRenderTarget2D(pc, 1280, 720, 2, { R = 0, G = 0, B = 0, A = 1 }, false, false) end
+    if not valid(capture_rt) then capture_rt = new_target(krl, pc) end
     if not valid(fp_cap) then
         local ident = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = 0, Y = 0, Z = 0 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
         fp_cap = pawn:AddComponentByClass(StaticFindObject("/Script/Engine.SceneCaptureComponent2D"), true, ident, false)
@@ -1547,7 +1554,7 @@ if cfg.script == "1" then
         safe(function() wc:RequestRedraw() end)
         pending = { tag = tag, due = os.clock() + 1.0 }
     end
-    LoopAsync(250, function()
+    LoopInGameThreadWithDelay(250, function()
         if pending and os.clock() >= pending.due then
             local p = pending; pending = nil
             ExecuteInGameThread(function()
@@ -1579,7 +1586,7 @@ if cfg.script == "1" then
             return head, { X = h.X - side.X * out, Y = h.Y - side.Y * out, Z = z }, { X = h.X + side.X * out, Y = h.Y + side.Y * out, Z = z }, h.Z
         end
     end
-    LoopAsync(500, function()
+    LoopInGameThreadWithDelay(500, function()
         ExecuteInGameThread(function()
             if state.phase ~= "run" then return end
             at(3, "panel shot (you, stand-in without a name)", function() eshot("a") end)
@@ -1641,7 +1648,7 @@ if cfg.nettest == "1" then
             tag, tostring(M.net.role), tostring(M.net.echoes), l.X, l.Y, l.Z, r.Pitch, r.Yaw, cl.X, cl.Y, cl.Z,
             tostring(M.net.hook_sc), tostring(M.net.hook_cm))
     end
-    LoopAsync(500, function()
+    LoopInGameThreadWithDelay(500, function()
         ExecuteInGameThread(function()
             if state.phase ~= "run" then return end
             at(3, "before", function() cam("before") end)
@@ -1724,7 +1731,7 @@ if cfg.netscript == "1" then
             end
         end
     end
-    LoopAsync(1000, function()
+    LoopInGameThreadWithDelay(1000, function()
         ExecuteInGameThread(function()
             if state.phase ~= "run" then return end
             local t = os.time() - state.run_at
@@ -1891,7 +1898,7 @@ if cfg.probe7 == "1" then
     plan[#plan + 1] = { t0 + 21, "legs +5", function() feet("offset 0"); legs(5) end }
     plan[#plan + 1] = { t0 + 26, "legs result", function() feet("offset 5") end }
     plan[#plan + 1] = { t0 + 28, "quit", function() console("quit") end }
-    LoopAsync(500, function()
+    LoopInGameThreadWithDelay(500, function()
         ExecuteInGameThread(function()
             if state.phase ~= "run" then return end
             for _, st in ipairs(plan) do at(st[1], st[2], st[3]) end

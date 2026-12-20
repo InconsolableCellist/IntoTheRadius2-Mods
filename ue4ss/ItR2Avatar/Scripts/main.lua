@@ -19,7 +19,7 @@
 -- and no per-tick logging. The dev test harness (harness.lua) is loaded only in the
 -- dev game copy, never from a real install.
 
-local VERSION = "0.2.3"
+local VERSION = "0.2.4"
 local LOADED_AT = os.clock()
 local NAME = "ItR2 Avatars"
 local TAG = "[ItR2Avatar] "
@@ -520,7 +520,8 @@ local function glove_sections(c, show)
     local mats = {}
     local names = glove_signature(c)
     for i, m in ipairs(names) do
-        if m:find("Gloves", 1, true) then mats[#mats + 1] = i - 1 end
+        -- without the explorer suit the hands are bare: one section, Mi_Male_Body_Casual_Arm_01_a
+        if m:find("Gloves", 1, true) or m:find("_Arm_", 1, true) then mats[#mats + 1] = i - 1 end
     end
     local lods = safe(function() return c:GetNumLODs() end) or 1
     for lod = 0, math.max(lods, 1) - 1 do
@@ -676,6 +677,18 @@ local function slot_follow(rec, on)
     end
 end
 
+-- The helmet: in BPC_Head_Slot, or since the game's 1.3 (that slot is gone) whatever hangs on
+-- Head_Slot_Parent.
+local function worn_helmet(pawn)
+    local slot = safe(function() return pawn.BPC_Head_Slot end)
+    if valid(slot) then return safe(function() return slot.HolsteredActor end) end
+    local hp = safe(function() return pawn.Head_Slot_Parent end)
+    if not valid(hp) or hp:GetNumChildrenComponents() < 1 then return nil end
+    local c = hp:GetChildComponent(0)
+    local a = valid(c) and c:GetOwner() or nil
+    return valid(a) and a:GetAddress() ~= pawn:GetAddress() and a or nil
+end
+
 -- Per frame: the game (replication, or an item going on or off) can put a slot back on
 -- the camera; then the helmet moved with the camera again, most when turning around
 -- (the user, 2026-12-17, after the first fix). It is put back on the avatar's bone, and
@@ -707,7 +720,7 @@ local function slots_keep(rec, frame)
     end
     local h = rec.slots.helmet
     if not h or frame % 60 ~= 0 then return end
-    local item = safe(function() return rec.pawn.BPC_Head_Slot.HolsteredActor end)
+    local item = worn_helmet(rec.pawn)
     if not valid(item) then h.item = nil; return end
     local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
     local r = kml:MakeRelativeTransform(item:GetTransform(), rec.comp:GetSocketTransform(FName("Head"), 0))
