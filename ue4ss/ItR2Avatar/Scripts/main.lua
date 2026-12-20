@@ -19,7 +19,7 @@
 -- and no per-tick logging. The dev test harness (harness.lua) is loaded only in the
 -- dev game copy, never from a real install.
 
-local VERSION = "0.2.1"
+local VERSION = "0.2.2"
 local LOADED_AT = os.clock()
 local NAME = "ItR2 Avatars"
 local TAG = "[ItR2Avatar] "
@@ -262,11 +262,30 @@ end
 
 -- avatars.txt: avatar.<file name> = mesh | anim class | slots, player.<Steam name> = <file name>|none,
 -- default = <file name>|none. Each player's avatar is chosen on every PC from this file.
+-- avatars.default.txt comes with the mod and lists the avatars it brings; avatars.txt is the
+-- player's own, read after it, and no update touches it.
+local AVATARS_OWN = [[
+# ItR2 Avatars: your own lines. No update touches this file. Saved changes are picked up within
+# two seconds, also while the game runs. Normally you need nothing here: every player picks
+# their own avatar (settings.txt or F2) and the mod shows it to the others.
+#
+# For players whose choice does not arrive (no mod, or a host without it), and to overrule
+# what a player chose, on your PC only (none = the game's own body):
+#   player.<Steam name> = <avatar name>
+#   force.<Steam name> = <avatar name> or none
+# The installed avatars are listed in avatars.default.txt.
+]]
 local cfg, PRESETS, PRESET_NAMES = {}, {}, {}
 local avatars_text = nil
 local function load_avatars()
-    avatars_text = read_file(MODDIR .. "avatars.txt") or ""
-    cfg = parse_kv(avatars_text, {})
+    avatars_text = read_file(MODDIR .. "avatars.txt")
+    if not avatars_text then
+        avatars_text = AVATARS_OWN
+        local f = io.open(MODDIR .. "avatars.txt", "w")
+        if f then f:write(avatars_text); f:close() end
+    end
+    cfg = parse_kv(read_file(MODDIR .. "avatars.default.txt") or "", {})
+    parse_kv(avatars_text, cfg)
     if HARNESS then
         -- Dev harness keys (and test players) override; only in the dev game copy.
         parse_kv(read_file(HARNESS_FILE), cfg)
