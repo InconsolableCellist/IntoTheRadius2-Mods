@@ -33,8 +33,9 @@ with a mistake in it is ignored as a whole.
 | Line | Without it |
 |---|---|
 | `name` | the folder's name |
-| `version` | `local VERSION = "1.2.0"` in `Scripts\main.lua`, else none is shown |
-| `author`, `about` | not shown |
+| `version` | `local VERSION = "1.2.0"` or `local NAME, VERSION = "MyMod", "1.2.0"` in `Scripts\main.lua`, else none is shown |
+| `about` | the first line of `main.lua` if it is `-- MyMod: what it does` |
+| `author` | not shown |
 | `readme` | the first `README`, `.md` or `.txt`, in the folder |
 | `settings` | `settings.txt` |
 | `keep` | nothing more than below |

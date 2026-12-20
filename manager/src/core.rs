@@ -192,7 +192,9 @@ impl Game {
             let json = fs::read(folder.join("mod.json")).ok().and_then(|b| About::read(&b));
             let known = json.is_some() || id.starts_with("ItR2");
             let a = json.unwrap_or_default();
-            let version = if a.version.is_empty() { lua_version(&fs::read_to_string(&lua).unwrap_or_default()).unwrap_or_default() } else { a.version };
+            let code = fs::read(&lua).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            let version = if a.version.is_empty() { lua_version(&code).unwrap_or_default() } else { a.version };
+            let about = if a.about.is_empty() { lua_about(&code, &id).unwrap_or_default() } else { a.about };
             let settings = in_folder(&folder, if a.settings.is_empty() { "settings.txt" } else { &a.settings });
             let readme = in_folder(&folder, &a.readme).or_else(|| find_readme(&folder));
             out.push(Mod {
@@ -200,7 +202,7 @@ impl Game {
                 name: if a.name.is_empty() { id.clone() } else { a.name },
                 version,
                 author: a.author,
-                about: a.about,
+                about,
                 enabled: folder.join("enabled.txt").is_file() || mods_txt_state(&txt, &id) == Some(true),
                 known,
                 readme,
@@ -572,13 +574,21 @@ fn in_folder(folder: &Path, name: &str) -> Option<PathBuf> {
     Some(folder.join(name)).filter(|p| inside && p.is_file())
 }
 
-/// `local VERSION = "1.2.3"` in a mod's main.lua.
+/// `local VERSION = "1.2.3"` in a mod's main.lua, or `local NAME, VERSION = "Torch", "1.2.3"`.
 fn lua_version(text: &str) -> Option<String> {
     text.lines().find_map(|l| {
         let l = l.trim();
-        let l = l.strip_prefix("local ").unwrap_or(l).strip_prefix("VERSION")?.trim_start().strip_prefix('=')?;
-        Some(l.split('"').nth(1)?.to_owned())
+        let (names, values) = l.strip_prefix("local ").unwrap_or(l).split_once('=')?;
+        let i = names.split(',').position(|n| n.trim() == "VERSION")?;
+        let v = values.split("--").next()?.split(',').nth(i)?.trim();
+        let v = v.strip_prefix(['"', '\''])?.strip_suffix(['"', '\''])?;
+        Some(v.to_owned())
     })
+}
+/// What the mod says of itself in its first line: `-- Torch: lights the way`.
+fn lua_about(text: &str, id: &str) -> Option<String> {
+    let l = text.lines().next()?.trim_start_matches(['\u{feff}', '-', ' ']);
+    Some(l.strip_prefix(id)?.strip_prefix(':')?.trim().to_owned())
 }
 
 fn mods_txt_line(l: &str) -> Option<(&str, bool)> {
@@ -798,6 +808,16 @@ mod tests {
         assert!(g.path(LOGIC).join("L.pak").is_file());
         let (t, g) = game("choose");
         assert!(g.plan(&zip_of(&t, "c.zip", &[("Red/a.pak", "1"), ("Blue/a.pak", "2")])).is_err());
+    }
+
+    #[test]
+    fn versions_and_descriptions_are_read_from_the_code() {
+        for (l, v) in [("local VERSION = \"0.2.3\"", Some("0.2.3")), ("local NAME, VERSION = \"Torch\", \"2.1.0\" -- a, b", Some("2.1.0")), ("VERSION='1'", Some("1")),
+            ("local VERSION = make()", None), ("local M = { VERSION = VERSION }", None), ("log(VERSION)", None)] {
+            assert_eq!(lua_version(l).as_deref(), v, "{l}");
+        }
+        assert_eq!(lua_about("-- Torch: lights the way.\nx", "Torch").as_deref(), Some("lights the way."));
+        assert_eq!(lua_about("-- Copyright: me", "Torch"), None);
     }
 
     #[test]
