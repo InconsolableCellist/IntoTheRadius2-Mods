@@ -342,6 +342,8 @@ LoopInGameThreadWithDelay(500, function()
             else
                 log("cycle %d: leaving the level", cycle)
                 level_at, pawn_at, cam, continued, t0 = nil, nil, nil, false, now - 6
+                plan = {} -- what is left of the script speaks of things in the level now left
+                log("cycle %d: marks before leaving: %s", cycle, M.marks.line())
                 console("open /Game/ITR2/Levels/MainMenu/L_MainMenu")
             end
         end
