@@ -342,6 +342,39 @@ return function(M)
     end
 
     ---------------------------------------------------------------------------------------
+    -- The anti-distortion mask and its timer, whose beeping comes from the bracelet. Read from
+    -- the class dump (2026-12-19), not yet seen running. The dump does not say whether
+    -- CurrentDischargeTime is the time used or the time left: which way it moves tells.
+    ---------------------------------------------------------------------------------------
+    local ADH = "/Game/ITR2/BPs/Items/Equipment/Anti_Distortion_Helmets/BPA_ADH.BPA_ADH_C"
+    local seen = nil
+    function W.mask(pawn, head)
+        local br = pawn.BPC_PlayerBracelet
+        if not valid(br) or br.InsideDistortion ~= true then seen = nil; return { inside = false } end
+        local best, best_d = nil, 1
+        for _, a in ipairs(M.actors(ADH)) do
+            if a.bOnTheHead == true then
+                local d = dist(pos_of(a), head)
+                if d < best_d then best, best_d = a, d end
+            end
+        end
+        if not best then seen = nil; return { inside = true, worn = false } end
+        local cur, whole, danger = best.CurrentDischargeTime, best.WorkingTime, br.DangerTimeThreshold
+        if not seen or seen.key ~= addr(best) then
+            seen = { key = addr(best), from = cur }
+            signal("mask in a distortion zone", string.format("discharge %.1f, working %.1f, percent %.3f, danger at %.1f", cur, whole, best.ChargePercent, danger))
+        end
+        if math.abs(cur - seen.from) > 0.2 then
+            local up = cur > seen.from
+            if W.mask_up ~= up then W.mask_up = up; M.log("mask: the time %s", up and "used is counted" or "left is counted") end
+            seen.from = cur
+        end
+        local left = nil
+        if W.mask_up ~= nil then left = W.mask_up and whole - cur or cur end
+        return { inside = true, worn = true, left = left, danger = danger > 0 and danger or 30 }
+    end
+
+    ---------------------------------------------------------------------------------------
     -- Hooks. A blueprint's functions exist only while it is loaded, so each is looked for
     -- again every few seconds, and hooked again if the blueprint was loaded anew.
     ---------------------------------------------------------------------------------------

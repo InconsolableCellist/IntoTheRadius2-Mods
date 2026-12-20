@@ -79,6 +79,9 @@ tide = on
 # How long those lines stay. (1 to 30)
 tide_notice_seconds = 6
 
+# The time left on your anti-distortion mask in a distortion zone: when you go in and every minute, then red and counting once the bracelet beeps for danger. Also NO MASK and MASK EMPTY. (on or off)
+mask = on
+
 # Arcs for other game sounds whose name contains one of sound_rule_words (doors, explosions). (on or off)
 sound_rules = off
 

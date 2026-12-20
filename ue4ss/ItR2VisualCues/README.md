@@ -1,6 +1,6 @@
 # VisualCues for Into the Radius 2
 
-Version 0.2.1. Run in the game without a headset; not yet tried in VR or with a second
+Version 0.2.2. Run in the game without a headset; not yet tried in VR or with a second
 player (see the end).
 
 For Deaf and hard-of-hearing players. It shows, quietly and at the edge of your view, what a
@@ -23,6 +23,7 @@ you, the tide alarm. And it lets players call each other. A port of the After th
 | Gunfire | the same arc | a mimic shooting, up to 80 m |
 | Boss | pink arc, BOSS | the cube makes a sound, up to 80 m |
 | Anomaly, mission item | violet arc, ANOMALY or ITEM | it hums, beeps or discharges within 12 m; once as you come near |
+| Mask | MASK 2:00, then red and counting; NO MASK, MASK EMPTY | you wear an anti-distortion mask in a distortion zone; red from where the bracelet's beeping gets urgent |
 | Tide | one small line, TIDE ALARM or TIDE | your tablet's alarm starts; the tide begins |
 | A call | cyan arc with the caller's name, and "<name> calls you" | another player calls |
 

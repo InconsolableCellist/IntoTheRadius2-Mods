@@ -42,6 +42,7 @@ L.SPEC = {
     N("mission_item_range_meters", 12, 2, 60, "Mission items farther away get no arc."),
     B("tide", true, "A small TIDE ALARM line when your tablet's tide alarm starts, and TIDE when the tide itself begins."),
     N("tide_notice_seconds", 6, 1, 30, "How long those lines stay."),
+    B("mask", true, "The time left on your anti-distortion mask in a distortion zone: when you go in and every minute, then red and counting once the bracelet beeps for danger. Also NO MASK and MASK EMPTY."),
     B("sound_rules", false, "Arcs for other game sounds whose name contains one of sound_rule_words (doors, explosions)."),
     T("sound_rule_words", "door=DOOR, explosion=BLAST, flare=FLARE", "word=LABEL pairs, separated by commas. log_sounds shows the real names."),
     N("sound_rule_range_meters", 40, 2, 300, "Such sounds farther away get no arc."),
@@ -439,13 +440,49 @@ function L.tide(t, alarm, wave)
 end
 
 ---------------------------------------------------------------------------------------------
+-- The mask in a distortion zone, for the beeping of the bracelet: m.inside, m.worn, m.left
+-- (seconds, nil while not known), m.danger (seconds, from where the game beeps for danger).
+-- Called twice a second; returns the text to show, its colour, for how long, and whether it is
+-- news for the log.
+---------------------------------------------------------------------------------------------
+function L.mask(t, m)
+    if not m.inside then t.state, t.minute = nil, nil; return nil end
+    if not m.worn then
+        local new = t.state ~= "none"
+        t.state = "none"
+        if new then return "NO MASK", "urgent", 5, true end
+        return nil
+    end
+    if not m.left then return nil end
+    if m.left <= 0 then
+        local new = t.state ~= "empty"
+        t.state = "empty"
+        return "MASK EMPTY", "urgent", 1.5, new
+    end
+    local s = math.ceil(m.left)
+    local text = string.format("MASK %d:%02d", s // 60, s % 60)
+    if m.left <= m.danger then
+        local new = t.state ~= "danger"
+        t.state = "danger"
+        return text, "urgent", 1.5, new
+    end
+    local minute = math.ceil(m.left / 60) -- 2:00 to 1:01 is one minute
+    local show = t.state ~= "on" or minute < t.minute
+    t.state, t.minute = "on", minute
+    if show then return text, "text", 5, true end
+    return nil
+end
+
+---------------------------------------------------------------------------------------------
 -- Text lines low in the view: two at most, newest at the bottom.
 ---------------------------------------------------------------------------------------------
-function L.flash(lines, now, text, color, seconds)
+-- With a key, a line of the same key gets the new text (a countdown).
+function L.flash(lines, now, text, color, seconds, key)
     for _, l in ipairs(lines) do
+        if key and l.key == key then l.text, l.color, l.till = text, color, math.max(l.till, now + seconds); return end
         if l.text == text and now < l.till then l.color, l.till = color, math.max(l.till, now + seconds); return end
     end
-    lines[#lines + 1] = { text = text, color = color, till = now + seconds }
+    lines[#lines + 1] = { text = text, color = color, till = now + seconds, key = key }
     while #lines > 2 do table.remove(lines, 1) end
 end
 function L.flash_tick(lines, now)

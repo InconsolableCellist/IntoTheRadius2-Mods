@@ -70,11 +70,34 @@ return function(M)
     function K.trigger(pawn, side)
         local v = safe(function() return pawn[side == "left" and "TriggerAlphaLeft" or "TriggerAlphaRight"] end)
         v = type(v) == "number" and v or 0
-        if v < 0.5 then
-            local pc = M.local_pc()
-            for _, k in ipairs(CLICKS[side]) do if pc and pc:IsInputKeyDown(k) == true then return 1 end end
-        end
+        if v < 0.5 and K.clicked(side) then return 1 end
         return v
+    end
+    function K.clicked(side)
+        local pc = M.local_pc()
+        for _, k in ipairs(CLICKS[side]) do if pc and pc:IsInputKeyDown(k) == true then return true end end
+        return false
+    end
+
+    -- For the log only: a trigger the game takes for pulled over 15 seconds (the user's lighter
+    -- stayed lit in the backpack and no laser could be switched, 2026-12-19). It tells whether
+    -- the controller says so too.
+    local pulled = {}
+    function K.watch(now, pawn)
+        for _, side in ipairs(SIDES) do
+            local v = pawn[side == "left" and "TriggerAlphaLeft" or "TriggerAlphaRight"]
+            if type(v) ~= "number" or v < 0.5 then
+                if pulled[side] and pulled[side].told then M.event("Trigger %s: let go again", side) end
+                pulled[side] = nil
+            else
+                local p = pulled[side] or { at = now }
+                pulled[side] = p
+                if not p.told and now - p.at > 15 then
+                    p.told = true
+                    M.event("Trigger %s: pulled for 15 s says the game (%.2f); the controller's click says %s", side, v, K.clicked(side) and "pulled" or "not pulled")
+                end
+            end
+        end
     end
 
     -- Where the pointer points: from, direction, and the place it hits (nil: nothing in reach).

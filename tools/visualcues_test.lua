@@ -160,6 +160,23 @@ check("alarm", L.tide(W, true, false), "TIDE ALARM")
 check("once", L.tide(W, true, false), nil)
 check("the tide itself", L.tide(W, true, true), "TIDE")
 check("afterwards", L.tide(W, false, false), nil)
+local mt = {}
+local function mask(inside, worn, left) local t, c, _, new = L.mask(mt, { inside = inside, worn = worn, left = left, danger = 30 }); return t and (t .. " " .. c .. (new and " new" or "")) end
+check("mask: outside nothing", mask(false), nil)
+check("mask: none on", mask(true, false), "NO MASK urgent new")
+check("mask: said once", mask(true, false), nil)
+check("mask: on, time not known yet", mask(true, true), nil)
+check("mask: the time going in", mask(true, true, 124.2), "MASK 2:05 text new")
+check("mask: then quiet", mask(true, true, 121), nil)
+check("mask: at two minutes", mask(true, true, 119.8), "MASK 2:00 text new")
+check("mask: quiet again", mask(true, true, 70), nil)
+check("mask: danger", mask(true, true, 29.5), "MASK 0:30 urgent new")
+check("mask: counting", mask(true, true, 8.1), "MASK 0:09 urgent")
+check("mask: empty", mask(true, true, 0), "MASK EMPTY urgent new")
+check("mask: out again", mask(false), nil)
+local ml = {}
+L.flash(ml, 0, "MASK 0:30", "urgent", 1.5, "mask"); L.flash(ml, 1, "MASK 0:29", "urgent", 1.5, "mask")
+check("mask: one line that counts", #ml .. ml[1].text, "1MASK 0:29")
 
 -- Layout
 local function cue(x, y, more) local c = { key = "k", pos = { x = x, y = y, z = 1.7 }, started = 0, till = 8, priority = 1, color = "call" }; for k, v in pairs(more or {}) do c[k] = v end return c end
@@ -321,6 +338,7 @@ local function new_world(tag, authority, opts)
         ["/Script/IntoTheRadius2.AnomalyBase"] = function() return w.anomalies end,
         ["/Script/IntoTheRadius2.RadiusPlayerCharacter"] = function() return w.pawns end,
         ["/Game/ITR2/BPs/Items/Equipment/Tablet/BP_Tablet.BP_Tablet_C"] = function() return w.tablets end,
+        ["/Game/ITR2/BPs/Items/Equipment/Anti_Distortion_Helmets/BPA_ADH.BPA_ADH_C"] = function() return w.masks or {} end,
         ["/Game/ITR2/BPs/Items/MissionItems/BP_MissionItem3.BP_MissionItem3_C"] = function() return w.items end,
     }
     for path in pairs(lists) do static(path) end
@@ -365,6 +383,7 @@ local function new_world(tag, authority, opts)
         local u
         u = obj("BP_RadiusPlayerCharacter_Gameplay_C", { VRReplicatedCamera = cam, PlayerState = ps, K2_GetActorLocation = function() return V(p.x, p.y, 0) end,
             BPC_PlayerPostProcess = obj("PP", { TideAudioStarted = false }),
+            BPC_PlayerBracelet = obj("Bracelet", { InsideDistortion = false, DangerTimeThreshold = 20 }),
             AddComponentByClass = function(_, cls, manual, xf, deferred)
                 assert(cls == statics["/Script/UMG.WidgetComponent"] and manual and deferred, "unexpected component")
                 if opts.no_component then return nil end
@@ -528,7 +547,7 @@ local w = new_world("solo", true)
 local me = w.pawn(256, "Deaf Fox", 0, 0)
 w.pawns, w.pcs = { me.obj }, { w.pc(me, true) }
 w.start()
-check("starts and says so", w.has("ItR2 VisualCues 0%.2%.1 loaded"), 1)
+check("starts and says so", w.has("ItR2 VisualCues 0%.2%.2 loaded"), 1)
 check("writes settings.txt when it is missing", w.files[ROOT .. "/settings.txt"], L.default_settings_text())
 run({ w }, 3)
 no_errors(w, "three quiet seconds without an error")
@@ -539,7 +558,7 @@ check("desktop panel is up", w.panel ~= nil, true)
 local slot = OBJ[OBJ[OBJ[w.panel].f.PlayerName_txt].f.GetParent()].f.GetParent()
 slot = OBJ[OBJ[slot].f.Slot].calls
 check("at the bottom left", slot.SetAnchors[1].Minimum.X .. " " .. slot.SetAnchors[1].Minimum.Y .. ", " .. slot.SetPosition[1].X .. " " .. slot.SetPosition[1].Y, "0 1, 12 -12")
-check("with the version", OBJ[OBJ[w.panel].f.PlayerName_txt].calls.SetText[1]:match("^[^\n]+"), "ItR2 VisualCues 0.2.1")
+check("with the version", OBJ[OBJ[w.panel].f.PlayerName_txt].calls.SetText[1]:match("^[^\n]+"), "ItR2 VisualCues 0.2.2")
 -- A mimic behind you
 local voice, gun = audio("AttachedSound"), audio("FireAudio")
 local render = obj("BPC_AIActionRender_C", { AttachedSound = voice.obj, ActionRenderInfo = { ActionTag = { TagName = fname("None") }, RandSoundsArrayIndex = 0 } })
@@ -632,6 +651,26 @@ run({ w }, 3)
 run({ w }, 6)
 check("the tablet's alarm gives one line", select(2, w.files[ROOT .. "/status.md"]:gsub("cue tide: TIDE ALARM", "")), 1)
 run({ w }, 8)
+-- The mask: the time used counts up here; another player's mask lies 5 m away
+local bracelet = OBJ[OBJ[w.pawns[1]].f.BPC_PlayerBracelet].f
+local mk = enemy("BP_ADH_1_C", 0.1, 0, { bOnTheHead = true, CurrentDischargeTime = 10, WorkingTime = 60, ChargePercent = 0.8 })
+local far_mk = enemy("BP_ADH_1_C", 5, 0, { bOnTheHead = true, CurrentDischargeTime = 0, WorkingTime = 60, ChargePercent = 1 })
+w.masks = { far_mk.obj, mk.obj }
+run({ w }, 3); check("mask: outside no line", w.has("cue mask"), 0)
+bracelet.InsideDistortion = true
+for _ = 1, 35 do OBJ[mk.obj].f.CurrentDischargeTime = OBJ[mk.obj].f.CurrentDischargeTime + 1; run({ w }, 1) end
+local function told(t) return select(2, w.files[ROOT .. "/status.md"]:gsub(t, "")) end
+run({ w }, 5)
+check("mask: the time going in", told("cue mask: MASK 0:4%d"), 1)
+check("mask: red from the game's own threshold", told("cue mask: MASK 0:20") + told("cue mask: MASK 0:19"), 1)
+w.masks = { far_mk.obj }; run({ w }, 7)
+check("mask: taken off", told("cue mask: NO MASK"), 1)
+check("mask: no errors", w.has("failed"), 0)
+bracelet.InsideDistortion = false; w.masks = {}; run({ w }, 7)
+OBJ[w.pawns[1]].f.TriggerAlphaLeft = 1; run({ w }, 20)
+check("trigger watch: says so once", w.has("Trigger left: pulled for 15 s says the game %(1.00%); the controller's click says not pulled"), 1)
+OBJ[w.pawns[1]].f.TriggerAlphaLeft = 0; run({ w }, 2)
+check("trigger watch: and when let go", w.has("Trigger left: let go again"), 1)
 -- Keys and the gesture, alone
 w.keys["1"](); run({ w }, 1)
 near("Ctrl+Shift+1: an arc on the right", w.arcs()[1], 90, 1)
@@ -824,8 +863,8 @@ end
 local all, go = net_game(true)
 local H, A, B, G = all[1], all[2], all[3], all[4]
 go(6)
-check("net: the host knows both", H.has("has VisualCues 0%.2%.1"), 2)
-check("net: the client knows the host", A.has("The host has VisualCues 0%.2%.1: calls work"), 1)
+check("net: the host knows both", H.has("has VisualCues 0%.2%.2"), 2)
+check("net: the client knows the host", A.has("The host has VisualCues 0%.2%.2: calls work"), 1)
 local function double(y) for _ = 1, 2 do y.down.ValveIndex_Left_Thumbstick_Click = true; go(0.06); y.down.ValveIndex_Left_Thumbstick_Click = nil; go(0.1) end end
 double(A); go(0.5)
 check("net: a client's call reaches the host", H.has("Call received from Ann e, 20%.%d m, behind"), 1)

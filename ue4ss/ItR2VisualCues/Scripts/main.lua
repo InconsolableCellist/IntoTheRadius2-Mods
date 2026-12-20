@@ -10,7 +10,7 @@
 -- two threads in one Lua state crashed the game (avatar mod, 2026-12-13): never use it here.
 -- The game's input is only read, never blocked or changed.
 
-local VERSION = "0.2.1"
+local VERSION = "0.2.2"
 local NAME = "ItR2 VisualCues"
 local TAG = "[ItR2VisualCues] "
 local MODDIR = (debug.getinfo(1, "S").source:match("^@(.*[\\/])") or ""):gsub("[Ss]cripts[\\/]$", "")
@@ -304,6 +304,14 @@ M.on_sound = function(ev)
     end
 end
 
+local mask_state = {}
+local function mask_tick()
+    if not S.mask or not head or not valid(pawn) then return end
+    local text, color, seconds, new = L.mask(mask_state, W.mask(pawn, head))
+    if text then L.flash(lines, os.clock(), text, color, seconds, "mask") end
+    if new then event("cue mask: %s", text) end
+end
+
 local tide_state = {}
 local function tide_tick()
     if not S.tide or not head or not valid(pawn) then return end
@@ -497,7 +505,7 @@ end
 local function panel_lines()
     if not S.enabled then return { NAME .. " " .. VERSION, "Off (enabled = off in settings.txt)" } end
     local on = {}
-    for _, p in ipairs({ { "noise", "enemy noise" }, { "gunfire", "gunfire" }, { "boss", "boss" }, { "anomalies", "anomalies" }, { "mission_items", "mission items" }, { "tide", "tide" }, { "sound_rules", "sound rules" } }) do
+    for _, p in ipairs({ { "noise", "enemy noise" }, { "gunfire", "gunfire" }, { "boss", "boss" }, { "anomalies", "anomalies" }, { "mission_items", "mission items" }, { "tide", "tide" }, { "mask", "mask" }, { "sound_rules", "sound rules" } }) do
         if S[p[1]] and (p[1] ~= "gunfire" or S.noise) then on[#on + 1] = p[2] end
     end
     return {
@@ -655,6 +663,8 @@ local function poll()
     if tick % (10 * slow) == 7 and (S.anomalies or S.mission_items) then run("find anomalies and items", W.refresh_world) end
     if tick % 2 == 0 then place_players() end
     if tick % (10 * slow) == 9 then run("tide", tide_tick) end
+    if tick % (5 * slow) == 3 then run("mask", mask_tick) end
+    if tick % 10 == 4 and valid(pawn) then run("trigger watch", MARKS.watch, now, pawn) end
     W.drain(now, head)
     if S.noise or S.boss then
         run("enemies", W.poll_enemies, now, head)
