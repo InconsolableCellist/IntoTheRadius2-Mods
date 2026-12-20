@@ -138,6 +138,9 @@ local function new_world(tag, has_mod, choice)
         RegisterHook = rh,
         os = { clock = function() return clock end },
     }, { __index = _G })
+    -- The mod's quick lookups, here over this world's controllers.
+    envw.actors = function() return w.pcs end
+    envw.my_pc = function() for _, pc in ipairs(w.pcs) do if pc:IsLocalController() then return pc end end end
     local chunk = assert(load("local S, M, NET, log, vlog, event, safe, valid, local_rec, choice_for = ...\n" .. netblock, tag, "t", envw))
     local NETx = { by_pid = {}, host_seen = false, no_mod = {} }
     chunk(Sx, Mx, NETx, function() end, function() end, function(f, ...) w.events[#w.events + 1] = string.format(f, ...) end,

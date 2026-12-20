@@ -19,7 +19,7 @@
 -- and no per-tick logging. The dev test harness (harness.lua) is loaded only in the
 -- dev game copy, never from a real install.
 
-local VERSION = "0.2.0"
+local VERSION = "0.2.1"
 local LOADED_AT = os.clock()
 local NAME = "ItR2 Avatars"
 local TAG = "[ItR2Avatar] "
@@ -80,6 +80,54 @@ local function fname(o)
     if not valid(o) then return nil end
     local ok, n = pcall(function() return o:GetFName():ToString() end)
     return ok and n or nil
+end
+
+-- Names made once: a bone's name asked for every frame went through the name table each time.
+local FN_CACHE = {}
+local function FN(n)
+    local f = FN_CACHE[n]
+    if not f then f = FName(n); FN_CACHE[n] = f end
+    return f
+end
+
+-- Your player controller and all actors of a class, the quick way. UE4SS's FindAllOf walks
+-- every object in the game, and this mod did that up to three times a second to find the
+-- players (2026-12-19). The engine's LocalPlayer lives as long as the game and names the
+-- current controller, and the engine keeps actors by class. (As in VisualCues.)
+local lplayer, lplayer_asked, quick = nil, -1, nil
+local function my_pc()
+    if not valid(lplayer) then
+        lplayer = nil
+        if os.clock() - lplayer_asked >= 1 then -- walks every object: once a second at most
+            lplayer_asked = os.clock()
+            for _, o in ipairs(FindAllOf("LocalPlayer") or {}) do if valid(o) and not lplayer then lplayer = o end end
+        end
+    end
+    local pc = lplayer and safe(function() return lplayer.PlayerController end) or nil
+    return valid(pc) and pc or nil
+end
+local function actors(path)
+    local pc, cls = my_pc(), StaticFindObject(path)
+    if pc and quick ~= false and valid(cls) then
+        local function ask(c)
+            local out, list = {}, {}
+            if not pcall(function() StaticFindObject("/Script/Engine.Default__GameplayStatics"):GetAllActorsOfClass(pc, c, out) end) then return list end
+            local function add(e)
+                if valid(e) then list[#list + 1] = e
+                else local ok, o = pcall(function() return e:get() end); if ok and valid(o) then list[#list + 1] = o end end
+            end
+            if type(out) == "table" then for _, e in ipairs(out) do add(e) end
+            else pcall(function() out:ForEach(function(_, e) add(e) end) end) end
+            return list
+        end
+        if quick == nil then -- there is always a player controller: does the quick way find it?
+            quick = #ask(StaticFindObject("/Script/Engine.PlayerController")) > 0
+            log("finding players the %s way", quick and "quick" or "slow")
+        end
+        if quick then return ask(cls) end
+    end
+    if not pc then return {} end -- between levels there is nobody to dress
+    return FindAllOf(path:match("([^./]+)$")) or {}
 end
 
 local function get_asset(path)
@@ -620,9 +668,12 @@ local function slots_keep(rec, frame)
         local st = rec.slots[sl.key]
         local hs = st and safe(function() return rec.pawn[sl.field] end)
         if valid(hs) then
+            -- Whether it still hangs on the avatar is asked every frame, on which bone (a text) ten
+            -- times less often: the game takes it back by hanging it on its own mesh.
             local par = hs:GetAttachParent()
-            local sock = safe(function() return hs:GetAttachSocketName():ToString() end)
-            if not (valid(par) and fname(par) == fname(rec.comp) and sock == st.bone) then
+            local ours = valid(par) and par:GetAddress() == rec.comp:GetAddress()
+            local sock = (not ours or frame % 10 == 0) and safe(function() return hs:GetAttachSocketName():ToString() end) or st.bone
+            if not (ours and sock == st.bone) then
                 st.fixes = st.fixes + 1
                 if st.fixes <= 5 or st.fixes % 100 == 0 then
                     log("%s slot of %s was moved to %s (%s), back on the avatar's %s (%d times)", sl.key, rec.player or "a player",
@@ -786,7 +837,7 @@ local ELBOW = { out = 1.2, back = 0.4, hand = 1.0, rate = 20 }
 M.ELBOW = ELBOW -- the harness tries other values
 local function elbow_side(rec, c, o, ax, sd, dt) -- c: the body or the avatar
     local function at(bn)
-        local p = c:GetSocketLocation(FName(bn .. sd))
+        local p = c:GetSocketLocation(FN(bn .. sd))
         local sc = c == rec.body and 1.0 or rec.scale or 1.0
         local x, y, z = (p.X - o.X) / sc, (p.Y - o.Y) / sc, (p.Z - o.Z) / sc
         return { x * ax[1].X + y * ax[1].Y + z * ax[1].Z, x * ax[2].X + y * ax[2].Y + z * ax[2].Z, x * ax[3].X + y * ax[3].Y + z * ax[3].Z }
@@ -831,7 +882,7 @@ local HAND_OFFSET_MAX = 8 -- cm; further off, the arm cannot follow (a hand stuc
 local function hand_offset(rec, c, ax, sd)
     local ph = rec.pawn[sd == "l" and "PhysicsHandLeft" or "PhysicsHandRight"]
     if not valid(ph) then return nil end
-    local bn = FName("hand_" .. sd)
+    local bn = FN("hand_" .. sd)
     local p, q = ph:GetSocketLocation(bn), c:GetSocketLocation(bn)
     local sc = rec.scale or 1.0
     local x, y, z = (p.X - q.X) / sc, (p.Y - q.Y) / sc, (p.Z - q.Z) / sc
@@ -876,10 +927,10 @@ local function legs(rec, c, o, ax, insts)
     local fd = rec.foot_d
     local t = {}
     for _, sd in ipairs({ "l", "r" }) do
-        local g = local_pos(rec.body:GetSocketLocation(FName("foot_" .. sd)))
+        local g = local_pos(rec.body:GetSocketLocation(FN("foot_" .. sd)))
         if not rec.legs_on then
             -- unscaled: where the retarget puts the avatar's ankle against the game's
-            local a = local_pos(c:GetSocketLocation(FName("foot_" .. sd)))
+            local a = local_pos(c:GetSocketLocation(FN("foot_" .. sd)))
             local d = fd[sd] or { X = 0, Y = 0, Z = 0 }
             local w = 1 / math.min(fd.n + 1, 20)
             fd[sd] = { X = d.X + (a.X - g.X - d.X) * w, Y = d.Y + (a.Y - g.Y - d.Y) * w, Z = d.Z + (a.Z - g.Z - d.Z) * w }
@@ -987,9 +1038,9 @@ local function eye_target(rec, eye, fwd)
     local best, bd
     local heads = {}
     for _, o in pairs(APPLIED) do
-        if o ~= rec and valid(o.comp) then heads[#heads + 1] = safe(function() return o.comp:GetSocketLocation(FName("Head")) end) end
+        if o ~= rec and valid(o.comp) then heads[#heads + 1] = safe(function() return o.comp:GetSocketLocation(FN("Head")) end) end
     end
-    local pc = safe(function() return FindFirstOf("PlayerController") end)
+    local pc = my_pc()
     local me = valid(pc) and safe(function() return pc:K2_GetPawn() end)
     if valid(me) and me ~= rec.pawn then
         local cam = comp_named(me, "VR Replicated Camera")
@@ -1026,12 +1077,12 @@ local function face(rec, c, inst, now, dt)
     local jt = jaw_target(rec, now)
     local k = jt > f.jaw and math.min(1, dt * 25) or math.min(1, dt * 12)
     f.jaw = f.jaw + (jt - f.jaw) * k
-    if c:DoesSocketExist(FName("Jaw")) then
+    if c:DoesSocketExist(FN("Jaw")) then
         inst.Turn_Jaw = kml:RotatorFromAxisAndAngle(cs(right), JAW_SIGN * JAW_DEG * f.jaw)
     end
     -- Eyes: a person in front, held for a while; else a glance somewhere near ahead.
-    if not c:DoesSocketExist(FName("Eye_L")) then return end
-    local eye = c:GetSocketLocation(FName("Eye_L"))
+    if not c:DoesSocketExist(FN("Eye_L")) then return end
+    local eye = c:GetSocketLocation(FN("Eye_L"))
     if now > f.next_glance then
         local t = eye_target(rec, eye, fwd)
         if t and math.random() < 0.75 then
@@ -1058,16 +1109,33 @@ local function face(rec, c, inst, now, dt)
     inst.Turn_Eye_R = r
 end
 
-local elbow_last = os.clock()
+-- How many frames apart another player's avatar is adjusted: every frame within 8 m, where
+-- a hand off its gun shows; then every second, and every fourth beyond 25 m. Yours: always.
+local function arm_stride(cm)
+    if cm < 800 then return 1 elseif cm < 2500 then return 2 end
+    return 4
+end
+M.arm_stride, M.perf = arm_stride, {}
+local arm_frame = 0
 local function arms()
     local now = os.clock()
-    local dt = math.max(0.001, math.min(0.1, now - elbow_last)); elbow_last = now
+    arm_frame = arm_frame + 1
+    local turn, me = 0, nil
+    for _, rec in pairs(APPLIED) do if rec.is_local and valid(rec.comp) then me = rec.comp:K2_GetComponentLocation() end end
     local natural, anchor = S.elbows ~= "game", S.hand_anchor ~= "off"
     local zero = { X = 0, Y = 0, Z = 0 }
     for _, rec in pairs(APPLIED) do
         if not rec.none and rec.shown and valid(rec.comp) and valid(rec.body) then
             local c = rec.comp
-            local o, ax = c:K2_GetComponentLocation(), { c:GetForwardVector(), c:GetRightVector(), c:GetUpVector() }
+            local o = c:K2_GetComponentLocation()
+            if not rec.is_local then
+                turn = turn + 1
+                local n = me and arm_stride(math.sqrt((o.X - me.X) ^ 2 + (o.Y - me.Y) ^ 2 + (o.Z - me.Z) ^ 2)) or 1
+                if (arm_frame + turn) % n ~= 0 then goto next_player end -- by turns, not all in one frame
+            end
+            do
+            local dt = math.max(0.001, math.min(0.1, now - (rec.arm_at or now))); rec.arm_at = now
+            local ax = { c:GetForwardVector(), c:GetRightVector(), c:GetUpVector() }
             -- The hidden body first: the avatar copies it, and the knife, pouch and arm patch hang on it.
             local pp = rec.arms_class and rec.body.PostProcessAnimInstance
             pp = pp and valid(pp) and pp or nil
@@ -1093,27 +1161,26 @@ local function arms()
             rec.frame = (rec.frame or 0) + 1
             ok, e = pcall(slots_keep, rec, rec.frame)
             if not ok and not rec.helm_err then rec.helm_err = true; log("slots: %s", tostring(e)) end
-            local ci = safe(function() return c:GetAnimInstance() end)
+            local ci = S.face ~= "off" and safe(function() return c:GetAnimInstance() end) or nil
             if valid(ci) then
                 ok, e = pcall(face, rec, c, ci, now, dt)
                 if not ok and not rec.face_err then rec.face_err = true; log("face: %s", tostring(e)) end
             end
             local hl = anchor and hand_offset(rec, c, ax, "l") or zero
             local hr = anchor and hand_offset(rec, c, ax, "r") or zero
-            for _, t in ipairs({ c, rec.fp }) do
-                local inst = valid(t) and t:GetAnimInstance() or nil
-                if valid(inst) then
-                    inst.HandOffsetL = hl; inst.HandOffsetR = hr
-                    if not pp then
-                        if l then inst.ElbowPoleL = l end
-                        if r then inst.ElbowPoleR = r end
-                    end
-                    inst.ElbowAlphaL = (l and not pp) and 1.0 or 0.0
-                    inst.ElbowAlphaR = (r and not pp) and 1.0 or 0.0
-                    if S.dynamics == "off" and t == c then inst.DynAlpha = 0.0 end -- the blueprint starts at 1
+            for i, inst in ipairs(insts) do
+                inst.HandOffsetL = hl; inst.HandOffsetR = hr
+                if not pp then
+                    if l then inst.ElbowPoleL = l end
+                    if r then inst.ElbowPoleR = r end
                 end
+                inst.ElbowAlphaL = (l and not pp) and 1.0 or 0.0
+                inst.ElbowAlphaR = (r and not pp) and 1.0 or 0.0
+                if S.dynamics == "off" and i == 1 then inst.DynAlpha = 0.0 end -- the blueprint starts at 1
+            end
             end
         end
+        ::next_player::
     end
 end
 
@@ -1122,8 +1189,8 @@ end
 local function follows(rec)
     local inst = safe(function() return rec.comp:GetAnimInstance() end)
     if not valid(inst) then return false end
-    local a = safe(function() return rec.comp:GetSocketLocation(FName("pelvis")) end)
-    local b = safe(function() return rec.body:GetSocketLocation(FName("pelvis")) end)
+    local a = safe(function() return rec.comp:GetSocketLocation(FN("pelvis")) end)
+    local b = safe(function() return rec.body:GetSocketLocation(FN("pelvis")) end)
     if not a or not b then return false end
     local d = math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2)
     return d < 30
@@ -1173,7 +1240,7 @@ M.pawn_pid = function(p)
     return type(id) == "number" and id or nil
 end
 local function watch_pawns()
-    for _, p in ipairs(FindAllOf("BP_RadiusPlayerCharacter_Gameplay_C") or {}) do
+    for _, p in ipairs(actors("/Game/ITR2/BPs/Player/BP_RadiusPlayerCharacter_Gameplay.BP_RadiusPlayerCharacter_Gameplay_C")) do
         if valid(p) then
             local key = p:GetFullName()
             if not APPLIED[key] then
@@ -1236,7 +1303,7 @@ local function input_state(pawn)
     local pc = safe(function() return pawn:GetController() end)
     if valid(pc) then
         for _, k in ipairs(INPUT_KEYS) do
-            local v = safe(function() return pc:GetInputAnalogKeyState({ KeyName = FName(k) }) end)
+            local v = safe(function() return pc:GetInputAnalogKeyState({ KeyName = FN(k) }) end)
             if v and math.abs(v) > 0.05 then parts[#parts + 1] = string.format("%s %+.2f", k:gsub("_Thumbstick_Y", ""), v) end
         end
     end
@@ -1287,7 +1354,7 @@ local function input_tick()
     local pc = safe(function() return p:GetController() end)
     if valid(pc) then
         for _, k in ipairs(INPUT_KEYS) do
-            local v = safe(function() return pc:GetInputAnalogKeyState({ KeyName = FName(k) }) end) or 0
+            local v = safe(function() return pc:GetInputAnalogKeyState({ KeyName = FN(k) }) end) or 0
             local sd = v <= -0.5 and "down" or v >= 0.5 and "up" or nil
             if sd ~= inp.side[k] then
                 if sd then ilog("%s pushed %s (%+.2f)", k, sd, v) end
@@ -1466,10 +1533,7 @@ end
 -- PROTO_END
 
 local function local_pc()
-    for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
-        if valid(pc) and safe(function() return pc:IsLocalController() end) == true then return pc end
-    end
-    return nil
+    return my_pc()
 end
 
 local function pc_pid(pc)
@@ -1565,7 +1629,7 @@ local function net_tick()
     -- Host: own choice, players without the mod, and the table to clients with it.
     if mypid then NET.by_pid[mypid] = mine end
     local remote = {}
-    for _, p in ipairs(FindAllOf("PlayerController") or {}) do
+    for _, p in ipairs(actors("/Script/Engine.PlayerController")) do
         if valid(p) and p ~= pc then
             local id = pc_pid(p)
             if id then
@@ -1679,8 +1743,8 @@ local function panel_update()
     end
     if panel.failed then return end
     if not valid(panel.widget) then
-        local pc = FindFirstOf("PlayerController")
-        if not valid(pc) then return end
+        local pc = my_pc()
+        if not pc then return end
         local cls = StaticFindObject("/Game/ITR2/BPs/Player/WBP_PlayerDebug.WBP_PlayerDebug_C")
         if not valid(cls) then get_asset("/Game/ITR2/BPs/Player/WBP_PlayerDebug.WBP_PlayerDebug_C"); cls = StaticFindObject("/Game/ITR2/BPs/Player/WBP_PlayerDebug.WBP_PlayerDebug_C") end
         if not valid(cls) then
@@ -1730,6 +1794,12 @@ local function write_status()
     end
     out[#out + 1] = "- avatars in avatars.txt: " .. (#PRESET_NAMES > 0 and table.concat(PRESET_NAMES, ", ") or "none")
     out[#out + 1] = "- panel: " .. (panel.failed and "FAILED (see the session log)" or (valid(panel.widget) and "drawn" or (S.overlay == "on" and "not yet" or "off")))
+    out[#out + 1] = ""
+    out[#out + 1] = "## What it costs"
+    out[#out + 1] = ""
+    for name, p in pairs(M.perf or {}) do
+        out[#out + 1] = string.format("- %s: %.3f ms on average, %.0f at most, over %d", name, 1000 * p.t / p.n, 1000 * p.max, p.n)
+    end
     out[#out + 1] = ""
     out[#out + 1] = "## Recent events"
     out[#out + 1] = ""
@@ -1809,7 +1879,15 @@ M.style_panel = style_panel
 local tick = 0
 -- On the game thread: LoopAsync runs its callback on UE4SS's own thread, and two threads in
 -- one Lua state crashed the game in test runs.
+-- What the mod costs, for status.md: every player's copy can show it.
+local PERF = M.perf
+local function timed(what, t0)
+    local t, p = os.clock() - t0, PERF[what] or { n = 0, t = 0, max = 0 }
+    PERF[what] = p
+    p.n, p.t, p.max = p.n + 1, p.t + t, math.max(p.max, t)
+end
 LoopInGameThreadWithDelay(250, function()
+    local t0 = os.clock()
     tick = tick + 1
     local now = tick * 0.25
     local ok, err = pcall(function()
@@ -1833,12 +1911,14 @@ LoopInGameThreadWithDelay(250, function()
         M.errors = (M.errors or 0) + 1
         if M.errors <= 5 then log("loop error: %s", tostring(err)) end
     end
+    timed("four times a second (players, files, sync, input log)", t0)
 end)
 
 LoopInGameThreadAfterFrames(1, function()
-    local t0 = HARNESS and os.clock()
+    local t0 = os.clock()
     local ok, err = pcall(arms)
-    if t0 then M.arm_time = (M.arm_time or 0) + os.clock() - t0; M.arm_frames = (M.arm_frames or 0) + 1 end
+    if HARNESS then M.arm_time = (M.arm_time or 0) + os.clock() - t0; M.arm_frames = (M.arm_frames or 0) + 1 end
+    timed("every frame (arms, hands, legs, slots)", t0)
     if not ok then
         M.arm_errors = (M.arm_errors or 0) + 1
         if M.arm_errors <= 3 then log("arms: %s", tostring(err)) end
