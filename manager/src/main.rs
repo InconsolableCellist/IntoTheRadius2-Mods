@@ -19,6 +19,10 @@ const FAINT: Color32 = Color32::from_rgb(160, 166, 172);
 fn data_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("ItR2ModManager")
 }
+/// Where the game keeps its own crash reports.
+fn crash_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("IntoTheRadius2/Saved/Crashes")
+}
 fn home(sub: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(sub)
 }
@@ -285,10 +289,10 @@ impl App {
                 let r = open_text(&g.loader_log());
                 self.check(r);
             }
-            if ui.button("Save all logs…").on_hover_text("One zip with logs and settings, for a bug report. Logs name the players you met.").clicked()
+            if ui.button("Save all logs…").on_hover_text("One zip with logs, settings and the game's crash reports, for a bug report. They name the players you met.").clicked()
                 && let Some(p) = rfd::FileDialog::new().set_title("Save the logs as").set_file_name("ItR2-logs.zip").set_directory(home("Desktop")).save_file()
             {
-                let r = g.collect_logs(&p).map(|n| format!("{n} files saved in {}. Logs name the players you met.", p.display()));
+                let r = g.collect_logs(&p, &crash_dir()).map(|n| format!("{n} files saved in {}. Logs name the players you met.", p.display()));
                 self.say(r);
             }
         });

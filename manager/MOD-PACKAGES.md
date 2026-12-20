@@ -45,7 +45,7 @@ what `keep` names. If your settings are in another file, name it there, or an up
 (the manager saves the old one, and "Undo last install" brings it back).
 
 "Save all logs" takes `status.md`, the settings and the three newest `session-*.md` from mods with a
-mod.json, and `UE4SS.log`.
+mod.json, `UE4SS.log` and the game's newest crash reports.
 
 A new mod is switched on when it is installed, with an empty `enabled.txt`. One the player switched
 off stays off. Pak mods cannot have a mod.json: they are listed by file name and can be switched.

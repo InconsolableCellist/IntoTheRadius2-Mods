@@ -431,8 +431,9 @@ impl Game {
         fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))
     }
 
-    /// The newest logs, settings and the list of mods in one zip, for a bug report.
-    pub fn collect_logs(&self, to: &Path) -> Result<usize> {
+    /// The newest logs, settings, crash reports and the list of mods in one zip, for a bug report.
+    /// `crashes` is the folder the game itself keeps its crash reports in.
+    pub fn collect_logs(&self, to: &Path, crashes: &Path) -> Result<usize> {
         let mut z = zip::ZipWriter::new(fs::File::create(to).with_context(|| format!("creating {}", to.display()))?);
         let opt = zip::write::SimpleFileOptions::default();
         let mut n = 0;
@@ -458,6 +459,19 @@ impl Game {
             for f in names.iter().filter(|n| ["status.md", "settings.txt", "avatars.txt"].contains(&n.as_str())).chain(&sessions) {
                 add(format!("{}/{f}", m.id), &fs::read(m.folder.join(f))?)?;
             }
+        }
+        // A crash leaves nothing in the logs: only these say in which program it happened.
+        for d in newest_first(crashes, |n| n.starts_with("UECC-")).into_iter().take(5) {
+            let dir = d.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            for f in ["CrashContext.runtime-xml", "UEMinidump.dmp"] {
+                if let Ok(data) = fs::read(d.join(f)) {
+                    let data = if f.ends_with("xml") { without_ids(&String::from_utf8_lossy(&data)).into_bytes() } else { data };
+                    add(format!("crashes/{dir}/{f}"), &data)?;
+                }
+            }
+        }
+        for d in newest_first(&self.path(UE4SS), |n| n.ends_with(".dmp")).into_iter().take(3) {
+            add(format!("crashes/{}", d.file_name().unwrap_or_default().to_string_lossy()), &fs::read(&d)?)?;
         }
         z.finish()?;
         Ok(n)
@@ -625,7 +639,18 @@ fn write_whole(to: &Path, data: &[u8]) -> Result<()> {
 }
 
 fn newest(dir: &Path, want: impl Fn(&str) -> bool) -> Option<PathBuf> {
-    fs::read_dir(dir).ok()?.flatten().filter(|e| want(&e.file_name().to_string_lossy())).max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok()).map(|e| e.path())
+    newest_first(dir, want).into_iter().next()
+}
+fn newest_first(dir: &Path, want: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let mut v: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| want(&e.file_name().to_string_lossy())).collect();
+    v.sort_by_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
+    v.into_iter().map(|e| e.path()).collect()
+}
+
+/// A crash report without what identifies the PC and its accounts.
+fn without_ids(xml: &str) -> String {
+    let ids = ["MachineId", "LoginId", "EpicAccountId", "UserName", "ComputerName"];
+    xml.split_inclusive('\n').filter(|l| !ids.iter().any(|i| l.trim_start().starts_with(&format!("<{i}>")))).collect()
 }
 
 fn backup_dirs(backups: &Path) -> Vec<PathBuf> {
@@ -777,7 +802,14 @@ mod tests {
         put(g.mods_dir().join("A/session-1.md"), "log");
         put(g.loader_log(), "log");
         assert_eq!(g.list()[0].name, "The A mod");
-        assert_eq!(g.collect_logs(&t.0.join("logs.zip")).unwrap(), 4);
+        let c = t.0.join("Crashes");
+        put(c.join("UECC-Windows-1/CrashContext.runtime-xml"), "<a>\n\t<LoginId>secret</LoginId>\n\t<ErrorMessage>bad</ErrorMessage>\n</a>\n");
+        put(c.join("UECC-Windows-1/UEMinidump.dmp"), "d");
+        assert_eq!(g.collect_logs(&t.0.join("logs.zip"), &c).unwrap(), 6);
+        let mut z = zip::ZipArchive::new(fs::File::open(t.0.join("logs.zip")).unwrap()).unwrap();
+        let mut x = String::new();
+        z.by_name("crashes/UECC-Windows-1/CrashContext.runtime-xml").unwrap().read_to_string(&mut x).unwrap();
+        assert!(x.contains("bad") && !x.contains("secret"));
     }
 
     /// Installs a zip with these files and lists what is there.
