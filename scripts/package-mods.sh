@@ -24,4 +24,4 @@ pack() { # checkout, mod folder, name in the zip's name
     if find "$o" -name settings.txt -o -name avatars.txt -o -name mods.txt -o -name harness.lua | grep .; then echo "must not ship"; exit 1; fi
     ( cd "$T/$2" && zip -q -r -X "$zip" IntoTheRadius2 ); ls -la "$zip"
 }
-pack $R ItR2Avatar Avatars; pack $V ItR2VisualCues VisualCues; pack $V ItR2BedFix BedFix
+pack $R ItR2Avatar Avatars; pack $V ItR2VisualCues VisualCues; pack $V ItR2BedFix BedFix; pack $V ItR2CrashFix CrashFix
