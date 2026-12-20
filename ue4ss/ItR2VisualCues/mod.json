@@ -1,4 +1,7 @@
 {
   "name": "VisualCues",
-  "about": "Shows the sounds around you, calls from friends, route marks and the mask timer."
+  "author": "Foxipso",
+  "about": "Shows the sounds around you, calls from friends, route marks and the mask timer.",
+  "readme": "README.md",
+  "settings": "settings.txt"
 }

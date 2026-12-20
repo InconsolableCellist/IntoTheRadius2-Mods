@@ -1,7 +1,7 @@
 # VisualCues for Into the Radius 2
 
-Version 0.2.3. Run in the game without a headset; not yet tried in VR or with a second
-player (see the end).
+Version 0.2.4. Route marks work in VR co-op (2026-12-19). The mask timer and the arcs for shots
+have not been tried in the game yet.
 
 For Deaf and hard-of-hearing players. It shows, quietly and at the edge of your view, what a
 hearing player would hear: an enemy walking or shooting behind you, an anomaly humming beside
@@ -66,7 +66,7 @@ otherwise only you see your points, and the mod says so.
 
 Needs UE4SS (the experimental 4.0 build the avatar mod uses). Copy this folder to
 `IntoTheRadius2\Binaries\Win64\ue4ss\Mods\ItR2VisualCues` and add the line
-`ItR2VisualCues : 1` to `Mods\mods.txt`, above the Keybinds lines. It works with or without
+`ItR2VisualCues : 1` to `Mods\mods.txt`, above the Keybinds lines (the zip and the mod manager do both). It works with or without
 ItR2Avatar. Leave `Scripts\harness.lua` out of a release: it is for development.
 
 ## On the desktop
@@ -85,7 +85,7 @@ mod writes `status.md` (every 5 s) and `session-<time>.md` (the last five are ke
 ## What it does not cover
 
 - Sounds the game's own C++ code plays without a component, so anything not in the table:
-  bullets passing, grenades, other players' gunfire, the detector's beeps.
+  bullets passing, grenades, the detector's beeps.
 - Speech and radio: the game has subtitles.
 - Whether a wall muffles a sound. The ranges are plain distances.
 
@@ -111,4 +111,4 @@ In the game (2026-12-14, flat window, Forest zone, with and without ItR2Avatar):
 real fragments and creeps (steps, running, voices, attacks, idle sound); a mimic's shots were
 recognised, though it stood in view, where no arc belongs. 24 level changes without an error. The
 Lua takes about 0.1 ms a frame, and 0.7 ms ten times a second (5 to 10 ms at worst). Not seen yet: the headset
-picture, the route marks (2026-12-18: offline only so far), a call between two PCs, the boss, anomalies, mission items, a real tide.
+picture, a call between two PCs, the boss, anomalies, mission items, a real tide.

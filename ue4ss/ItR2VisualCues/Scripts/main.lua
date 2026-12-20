@@ -10,7 +10,7 @@
 -- two threads in one Lua state crashed the game (avatar mod, 2026-12-13): never use it here.
 -- The game's input is only read, never blocked or changed.
 
-local VERSION = "0.2.3"
+local VERSION = "0.2.4"
 local NAME = "ItR2 VisualCues"
 local TAG = "[ItR2VisualCues] "
 local MODDIR = (debug.getinfo(1, "S").source:match("^@(.*[\\/])") or ""):gsub("[Ss]cripts[\\/]$", "")

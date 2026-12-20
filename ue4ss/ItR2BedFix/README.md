@@ -1,7 +1,7 @@
 # ItR2 BedFix
 
 Co-op sleeping in Into the Radius 2: "all explorers must be near the bed" although they are.
-The game wants every player within 2 m of the bed; this mod makes it 10 m. Version 0.1.0.
+The game wants every player within 2 m of the bed; this mod makes it 10 m. Version 0.1.1.
 Not yet tried in the game.
 
 Needs UE4SS. Copy this folder to `IntoTheRadius2\Binaries\Win64\ue4ss\Mods\ItR2BedFix`. The

@@ -4,6 +4,9 @@
 -- against a small stand-in for the game: fake players, enemies, widgets and a fake network.
 -- It shows that the code runs and decides correctly, not that the game behaves like the
 -- stand-in; only a run of the game can show that.
+-- The version the mod says it has, plain and as a pattern
+local VER = io.open("ue4ss/ItR2VisualCues/Scripts/main.lua"):read("a"):match('local VERSION = "([^"]+)"')
+local VER_P = VER:gsub("%.", "%%.")
 local ROOT = (arg[1] or "ue4ss/ItR2VisualCues"):gsub("[\\/]$", "")
 local n, fails = 0, 0
 local function check(what, got, want)
@@ -548,7 +551,7 @@ local w = new_world("solo", true)
 local me = w.pawn(256, "Deaf Fox", 0, 0)
 w.pawns, w.pcs = { me.obj }, { w.pc(me, true) }
 w.start()
-check("starts and says so", w.has("ItR2 VisualCues 0%.2%.3 loaded"), 1)
+check("starts and says so", w.has("ItR2 VisualCues " .. VER_P .. " loaded"), 1)
 check("writes settings.txt when it is missing", w.files[ROOT .. "/settings.txt"], L.default_settings_text())
 run({ w }, 3)
 no_errors(w, "three quiet seconds without an error")
@@ -559,7 +562,7 @@ check("desktop panel is up", w.panel ~= nil, true)
 local slot = OBJ[OBJ[OBJ[w.panel].f.PlayerName_txt].f.GetParent()].f.GetParent()
 slot = OBJ[OBJ[slot].f.Slot].calls
 check("at the bottom left", slot.SetAnchors[1].Minimum.X .. " " .. slot.SetAnchors[1].Minimum.Y .. ", " .. slot.SetPosition[1].X .. " " .. slot.SetPosition[1].Y, "0 1, 12 -12")
-check("with the version", OBJ[OBJ[w.panel].f.PlayerName_txt].calls.SetText[1]:match("^[^\n]+"), "ItR2 VisualCues 0.2.3")
+check("with the version", OBJ[OBJ[w.panel].f.PlayerName_txt].calls.SetText[1]:match("^[^\n]+"), "ItR2 VisualCues " .. VER)
 -- A mimic behind you
 local voice, gun = audio("AttachedSound"), audio("FireAudio")
 local render = obj("BPC_AIActionRender_C", { AttachedSound = voice.obj, ActionRenderInfo = { ActionTag = { TagName = fname("None") }, RandSoundsArrayIndex = 0 } })
@@ -885,8 +888,8 @@ end
 local all, go = net_game(true)
 local H, A, B, G = all[1], all[2], all[3], all[4]
 go(6)
-check("net: the host knows both", H.has("has VisualCues 0%.2%.3"), 2)
-check("net: the client knows the host", A.has("The host has VisualCues 0%.2%.3: calls work"), 1)
+check("net: the host knows both", H.has("has VisualCues " .. VER_P), 2)
+check("net: the client knows the host", A.has("The host has VisualCues " .. VER_P .. ": calls work"), 1)
 local function double(y) for _ = 1, 2 do y.down.ValveIndex_Left_Thumbstick_Click = true; go(0.06); y.down.ValveIndex_Left_Thumbstick_Click = nil; go(0.1) end end
 double(A); go(0.5)
 check("net: a client's call reaches the host", H.has("Call received from Ann e, 20%.%d m, behind"), 1)

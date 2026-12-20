@@ -1,4 +1,4 @@
--- ItR2 BedFix 0.1.0: sleeping in co-op with everybody merely around the bed.
+-- ItR2 BedFix 0.1.1: sleeping in co-op with everybody merely around the bed.
 --
 -- The game lets you sleep only when every player is near. RadiusBed:ArePlayersNear() passes
 -- when alone; in co-op it wants the actor location of every pawn within CollisionRadius (2 m)
@@ -6,7 +6,7 @@
 -- 2026-12-19). A likely reason, not proven: a VR pawn's location need not be where the head is.
 -- So the radius is raised right before the game's check reads it. Nothing else is changed, no
 -- object is kept, and nothing runs at any other time.
-local VERSION = "0.1.0"
+local VERSION = "0.1.1"
 local RADIUS_CM = 1000
 
 local NAME = "[ItR2BedFix] "
@@ -41,5 +41,5 @@ local ok, err = pcall(RegisterHook, "/Script/IntoTheRadius2.RadiusBed:ArePlayers
     end)
     if not done then log("failed: %s", tostring(why)) end
 end)
-if ok then log("0.1.0 loaded: everybody within %d m of the bed can sleep", RADIUS_CM // 100)
-else log("0.1.0 is NOT working: %s", tostring(err)) end
+if ok then log("0.1.1 loaded: everybody within %d m of the bed can sleep", RADIUS_CM // 100)
+else log("0.1.1 is NOT working: %s", tostring(err)) end
