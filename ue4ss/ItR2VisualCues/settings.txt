@@ -149,6 +149,9 @@ route_clear_seconds = 1
 # Size of the points. (0.4 to 3)
 route_size = 1
 
+# A player's points fade away together, this long after the last one was set. 0: they stay. (0 to 3600)
+route_seconds = 60
+
 # ---- How it looks ----
 
 # Size of arcs and text. (0.3 to 3)

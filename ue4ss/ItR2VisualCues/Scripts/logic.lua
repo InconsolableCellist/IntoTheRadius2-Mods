@@ -68,6 +68,7 @@ L.SPEC = {
     N("route_range_meters", 300, 10, 2000, "How far off a point can be set."),
     N("route_clear_seconds", 1, 0.4, 5, "Holding the trigger this long takes all your points away."),
     N("route_size", 1, 0.4, 3, "Size of the points."),
+    N("route_seconds", 60, 0, 3600, "A player's points fade away together, this long after the last one was set. 0: they stay."),
 
     "How it looks",
     N("hud_size", 1, 0.3, 3, "Size of arcs and text."),
@@ -562,12 +563,22 @@ function L.trigger(t, now, value, hold)
     end
     return nil
 end
--- How to place a mark's picture: turned to the head, as wide to the eye at any distance.
+-- How solid one player's marks are, `age` seconds after the last of them was set: full for the
+-- first half of their life, then fading to nothing. In steps, for fewer redraws.
+function L.mark_alpha(age, life)
+    if life <= 0 then return 1 end
+    return math.floor(math.max(0, math.min(1, 2 * (1 - age / life))) * 20 + 0.5) / 20
+end
+-- How wide a mark is to the eye (width over distance): 3.4 degrees up to 5 m, then smaller with
+-- the distance, 1.1 degrees from 25 m on, where a number can still just be read in a headset.
+-- (It was 5 degrees at any distance: far too big far away, the user in co-op, 2026-12-19.)
+function L.mark_angle(dist) return math.max(0.02, math.min(0.06, 0.06 * (5 / dist) ^ 0.7)) end
+-- How to place a mark's picture: turned to the head.
 function L.mark_view(head, p, size)
     local x, y, z = head.x - p.x, head.y - p.y, head.z - p.z
     local flat = math.sqrt(x * x + y * y)
     local dist = math.sqrt(flat * flat + z * z)
-    return { yaw = math.deg(math.atan(y, x)), pitch = math.deg(math.atan(z, flat)), dist = dist, width = math.max(dist, 0.5) * 0.09 * size }
+    return { yaw = math.deg(math.atan(y, x)), pitch = math.deg(math.atan(z, flat)), dist = dist, width = math.max(dist, 0.5) * L.mark_angle(math.max(dist, 0.5)) * size }
 end
 
 ---------------------------------------------------------------------------------------------

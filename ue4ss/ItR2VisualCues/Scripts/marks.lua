@@ -5,7 +5,8 @@
 --   trigger with the dot on your number  takes it away; the later ones count down
 --   trigger held for a second            takes all of yours away
 --   trigger at the sky, or laser off     nothing of ours: the game switches the laser
--- They go when the level does. No line between them (the user's choice).
+-- They fade together some time after a player's last one (route_seconds), and go when the
+-- level does. No line between them (the user's choice).
 --
 -- No hooks: the hands, the trigger and the laser are only read, at most once a frame. The
 -- game's own trigger probably switches the laser too (OnUsed): after a mark it is switched
@@ -13,7 +14,8 @@
 -- far as you can see and not only as far as the game draws the beam.
 --
 -- Each mark is drawn by a widget component of its own, as the HUD is (hud.lua says why),
--- standing at its point, turned to you, always the same size to the eye, through walls.
+-- standing at its point, turned to you, smaller with the distance (not below what can be read),
+-- through walls.
 return function(M)
     local L, safe, valid, addr, log = M.L, M.safe, M.valid, M.addr, M.log
     local K = { store = L.new_marks(), pool = {}, held = {}, trig = { left = L.new_trigger(), right = L.new_trigger() }, made = 0 }
@@ -104,6 +106,7 @@ return function(M)
         if op == "full" then tell(now, "All " .. M.S().route_max .. " points used", id); return end
         if op == "add" then
             k = L.mark_add(K.store, id, nil, hit)
+            K.store[id].at = now
             M.event("Route: point %d marked%s", k, M.head() and (", " .. L.where(M.head(), hit)) or "")
             M.NET.mark("add", k, hit)
         else
@@ -164,6 +167,7 @@ return function(M)
         local now = M.clock()
         if op == "add" then
             if not L.mark_add(K.store, id, k, pos, name) then return false end
+            K.store[id].at = now
             M.event("Route: %s marked point %d%s", name, k, M.head() and (", " .. L.where(M.head(), pos)) or "")
             if not quiet then tell(now, L.short_name(name) .. ": point " .. k, id) end
         elseif op == "erase" then
@@ -208,12 +212,30 @@ return function(M)
         return m
     end
 
+    -- Your points have faded: taken away for everybody. Each player's own game does this for
+    -- theirs, so that the numbers stay the same everywhere; until it says so, another player's
+    -- faded points are only not drawn.
+    local function expire(now)
+        local life, id = M.S().route_seconds, mine()
+        local p = id and K.store[id]
+        if life > 0 and p and now - (p.at or now) >= life then
+            K.store[id] = nil
+            M.event("Route: your points faded")
+            M.NET.mark("clear")
+        end
+    end
+
     -- Thirty times a second while there are points.
     function K.draw(now, head, pawn)
+        expire(now)
         if not head or not valid(pawn) or K.failed then return end
         if K.pool_pawn ~= addr(pawn) then K.pool, K.pool_pawn = {}, addr(pawn) end -- they went with the old body
         local kit, cfg = M.H.kit, M.S()
-        local all = cfg.enabled and cfg.route_marks and L.marks_list(K.store) or {}
+        local all = {}
+        for _, mk in ipairs(cfg.enabled and cfg.route_marks and L.marks_list(K.store) or {}) do
+            mk.alpha = L.mark_alpha(now - (K.store[mk.id].at or now), cfg.route_seconds)
+            if mk.alpha > 0 then all[#all + 1] = mk end
+        end
         for i, mk in ipairs(all) do
             local m = K.pool[i]
             if not m then
@@ -227,12 +249,12 @@ return function(M)
             local s = at.width * 100 / PX
             if not m.scale or math.abs(s / m.scale - 1) > 0.01 then m.scale = s; m.comp:SetWorldScale3D({ X = s, Y = s, Z = s }) end
             local rgb, c = L.COLORS["mark" .. L.mark_color(mk.id)], PX / 2
-            local dirty = kit.tint(m.ring, rgb, 0.95)
+            local dirty = kit.tint(m.ring, rgb, 0.95 * mk.alpha)
             dirty = kit.show(m.ring) or dirty
-            dirty = kit.set_text(m.number, tostring(mk.k), c, c, rgb, 1) or dirty
+            dirty = kit.set_text(m.number, tostring(mk.k), c, c, rgb, mk.alpha) or dirty
             -- Whole metres near by, steps of five farther off: fewer redraws.
             local d = at.dist < 20 and math.floor(at.dist + 0.5) or 5 * math.floor(at.dist / 5 + 0.5)
-            dirty = kit.set_text(m.far, d .. " m", c, PX * 0.91, rgb, 1) or dirty
+            dirty = kit.set_text(m.far, d .. " m", c, PX * 0.91, rgb, mk.alpha) or dirty
             if not m.visible then m.visible = true; m.comp:SetVisibility(true, true); dirty = true end
             if dirty then m.comp:RequestRedraw() end
         end

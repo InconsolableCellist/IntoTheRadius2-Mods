@@ -1,6 +1,6 @@
 # VisualCues for Into the Radius 2
 
-Version 0.2.0. Run in the game without a headset; not yet tried in VR or with a second
+Version 0.2.1. Run in the game without a headset; not yet tried in VR or with a second
 player (see the end).
 
 For Deaf and hard-of-hearing players. It shows, quietly and at the edge of your view, what a
@@ -55,7 +55,9 @@ in your hand, not on a gun, and switch it on:
   switch the laser off).
 
 Every player with the mod sees the points, through walls, with their distance. Each player has
-a colour. They go when you leave the level or the game. The host needs version 0.2.0 too;
+a colour. A player's points fade away together a minute after the last one was set
+(`route_seconds`; 0 keeps them), and go when you leave the level or the game. They get smaller
+with the distance (`route_size` scales them). The host needs version 0.2.0 or later too;
 otherwise only you see your points, and the mod says so.
 
 ## Install
