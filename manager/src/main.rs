@@ -182,6 +182,9 @@ impl App {
                     self.say(r);
                 }
             }
+            None if !self.mods.is_empty() => {
+                ui.colored_label(AMBER, "The loader UE4SS is missing, so UE4SS mods do not start. Our mod zips bring it.");
+            }
             None => {
                 ui.label("No mods are installed yet. Drop a mod package (.zip) on this window, or use Install package.");
             }
@@ -200,9 +203,8 @@ impl App {
                         let r = g.set_enabled(m, on).map(|()| format!("{} is {} from the next start of the game.", m.name, if on { "on" } else { "off" }));
                         self.say(r);
                     }
-                if !m.version.is_empty() {
-                    ui.label(RichText::new(&m.version).color(FAINT));
-                }
+                let by = if m.author.is_empty() { String::new() } else { format!("by {}", m.author) };
+                ui.label(RichText::new(format!("{}  {by}", m.version).trim()).color(FAINT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Folder").clicked() {
                         let r = open_folder(&m.folder);
@@ -210,6 +212,12 @@ impl App {
                     }
                     if let Some(p) = &m.log
                         && ui.button("Latest log").clicked()
+                    {
+                        let r = open_text(p);
+                        self.check(r);
+                    }
+                    if let Some(p) = &m.readme
+                        && ui.button("Read me").clicked()
                     {
                         let r = open_text(p);
                         self.check(r);
@@ -233,7 +241,7 @@ impl App {
         let all_on = self.game.as_ref().and_then(Game::mods_on) == Some(true);
         let mut section = "";
         for m in &mods {
-            let s = if m.ours { "Our mods" } else if m.kind == Kind::Ue4ss { "Other UE4SS mods" } else { "Other .pak mods" };
+            let s = if m.known { "Mods" } else if m.kind == Kind::Ue4ss { "Other UE4SS mods" } else { "Other .pak mods" };
             if s != section {
                 section = s;
                 ui.add_space(6.0);
@@ -298,8 +306,9 @@ impl App {
                 for (id, now, new) in &p.mods {
                     let name = self.mods.iter().find(|m| m.id == *id).map_or(id.as_str(), |m| m.name.as_str());
                     ui.label(match now {
-                        None => format!("{name}: {new}, new"),
-                        Some(n) if n == new => format!("{name}: {new}, as now"),
+                        None => format!("{name} {new} (new)"),
+                        Some(n) if n == new => format!("{name}: {new}, the same version as now"),
+                        Some(n) if n.is_empty() || new.is_empty() => format!("{name}: update{}", if new.is_empty() { String::new() } else { format!(" to {new}") }),
                         Some(n) => format!("{name}: {n} to {new}"),
                     });
                 }
@@ -308,6 +317,9 @@ impl App {
                 ui.label(format!("{a} new files, {r} replaced. The old ones are backed up, and your settings stay as they are."));
                 if p.files.iter().any(|f| f.2 == Action::Replace && f.1.ends_with("/UE4SS.dll")) {
                     ui.colored_label(AMBER, "It also replaces UE4SS, the loader all UE4SS mods share.");
+                }
+                if p.left_out > 0 {
+                    ui.label(RichText::new(format!("{} files in the zip belong to no mod and are left out.", p.left_out)).color(FAINT));
                 }
                 if p.older() {
                     ui.colored_label(AMBER, "Something in this package is older than what you have.");

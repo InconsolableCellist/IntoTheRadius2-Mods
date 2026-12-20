@@ -1,4 +1,7 @@
 {
   "name": "ItR2 Avatars",
-  "about": "Wear your own avatar, and see the ones your friends wear."
+  "author": "Foxipso",
+  "about": "Wear your own avatar, and see the ones your friends wear.",
+  "readme": "README.md",
+  "settings": "settings.txt"
 }

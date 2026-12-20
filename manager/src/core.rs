@@ -1,24 +1,24 @@
 //! Everything the manager does to the game folder, without any window: finding the game, listing
 //! mods, switching them, installing a package, undoing it, collecting logs.
 //!
-//! A package is the same zip a player can unzip and drag into the game folder by hand. It holds
+//! Zips of other people come in many shapes; `place` knows the usual ones (see MOD-PACKAGES.md).
+//! Ours is the same zip a player can unzip and drag into the game folder by hand. It holds
 //! no settings.txt, avatars.txt or mods.txt, so dragging it overwrites nobody's choices; each
 //! mod is switched on by an `enabled.txt` in its own folder.
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The game's inner folder, which is also the top folder inside every package.
-const ROOT: &str = "IntoTheRadius2";
 const WIN64: &str = "IntoTheRadius2/Binaries/Win64";
 const UE4SS: &str = "IntoTheRadius2/Binaries/Win64/ue4ss";
 const MODS: &str = "IntoTheRadius2/Binaries/Win64/ue4ss/Mods";
 const PAKS: &str = "IntoTheRadius2/Content/Paks/~mods";
+const LOGIC: &str = "IntoTheRadius2/Content/Paks/LogicMods";
 const EXE: &str = "IntoTheRadius2-Win64-Shipping.exe";
 /// UE4SS loads through this file; without it the game starts unmodded.
 const LOADER: &str = "dwmapi.dll";
@@ -38,8 +38,19 @@ pub struct Game {
 pub struct About {
     pub name: String,
     pub version: String,
+    pub author: String,
     pub about: String,
+    /// Files in the mod's folder; without them readme.* and settings.txt are looked for.
+    pub readme: String,
     pub settings: String,
+    /// More files that hold the player's choices: an update leaves them alone.
+    pub keep: Vec<String>,
+}
+
+impl About {
+    fn read(data: &[u8]) -> Option<About> {
+        serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data)).ok()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,9 +66,12 @@ pub struct Mod {
     pub id: String,
     pub name: String,
     pub version: String,
+    pub author: String,
     pub about: String,
     pub enabled: bool,
-    pub ours: bool,
+    /// It has a mod.json, or is one of ours from before there was one.
+    pub known: bool,
+    pub readme: Option<PathBuf>,
     pub settings: Option<PathBuf>,
     pub log: Option<PathBuf>,
     pub folder: PathBuf,
@@ -79,6 +93,8 @@ pub struct Plan {
     pub files: Vec<(String, String, Action)>,
     /// (mod, version now, version in the package)
     pub mods: Vec<(String, Option<String>, String)>,
+    /// Files in the zip that belong to no mod, and are left out.
+    pub left_out: usize,
 }
 
 impl Plan {
@@ -87,7 +103,7 @@ impl Plan {
     }
     /// A mod in the package older than the one installed.
     pub fn older(&self) -> bool {
-        self.mods.iter().any(|(_, now, new)| now.as_deref().is_some_and(|n| version_key(new) < version_key(n)))
+        self.mods.iter().any(|(_, now, new)| now.as_deref().is_some_and(|n| !version_key(new).is_empty() && version_key(new) < version_key(n)))
     }
     pub fn newer(&self) -> bool {
         self.mods.iter().any(|(_, now, new)| now.as_deref().is_none_or(|n| version_key(new) > version_key(n)))
@@ -173,41 +189,49 @@ impl Game {
             if id.eq_ignore_ascii_case("shared") || !(lua.is_file() || folder.join("dlls/main.dll").is_file()) {
                 continue;
             }
-            let json: Option<About> = fs::read(folder.join("mod.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-            let ours = json.is_some() || id.starts_with("ItR2");
+            let json = fs::read(folder.join("mod.json")).ok().and_then(|b| About::read(&b));
+            let known = json.is_some() || id.starts_with("ItR2");
             let a = json.unwrap_or_default();
             let version = if a.version.is_empty() { lua_version(&fs::read_to_string(&lua).unwrap_or_default()).unwrap_or_default() } else { a.version };
-            let settings = folder.join(if a.settings.is_empty() { "settings.txt" } else { &a.settings });
+            let settings = in_folder(&folder, if a.settings.is_empty() { "settings.txt" } else { &a.settings });
+            let readme = in_folder(&folder, &a.readme).or_else(|| find_readme(&folder));
             out.push(Mod {
                 kind: Kind::Ue4ss,
                 name: if a.name.is_empty() { id.clone() } else { a.name },
                 version,
+                author: a.author,
                 about: a.about,
                 enabled: folder.join("enabled.txt").is_file() || mods_txt_state(&txt, &id) == Some(true),
-                ours,
-                settings: settings.is_file().then_some(settings),
+                known,
+                readme,
+                settings,
                 log: newest(&folder, |n| n.starts_with("session-") && n.ends_with(".md")),
                 folder,
                 id,
             });
         }
-        let mut paks: BTreeMap<String, bool> = BTreeMap::new();
-        for e in fs::read_dir(self.path(PAKS)).into_iter().flatten().flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            // The avatars' own paks belong to the avatar mod.
-            if n.contains("-ItR2Avatar") {
-                continue;
+        for dir in [PAKS, LOGIC] {
+            let mut paks: BTreeMap<String, bool> = BTreeMap::new();
+            for e in fs::read_dir(self.path(dir)).into_iter().flatten().flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                // The avatars' own paks belong to the avatar mod.
+                if n.contains("-ItR2Avatar") {
+                    continue;
+                }
+                if let Some(stem) = n.strip_suffix(".pak") {
+                    paks.insert(stem.into(), true);
+                } else if let Some(stem) = n.strip_suffix(".pak.off") {
+                    paks.entry(stem.into()).or_insert(false);
+                }
             }
-            if let Some(stem) = n.strip_suffix(".pak") {
-                paks.insert(stem.into(), true);
-            } else if let Some(stem) = n.strip_suffix(".pak.off") {
-                paks.entry(stem.into()).or_insert(false);
+            for (id, enabled) in paks {
+                out.push(Mod {
+                    kind: Kind::Pak, name: id.clone(), version: String::new(), author: String::new(), about: String::new(), enabled, known: false,
+                    readme: None, settings: None, log: None, folder: self.path(dir), id,
+                });
             }
         }
-        for (id, enabled) in paks {
-            out.push(Mod { kind: Kind::Pak, name: id.clone(), version: String::new(), about: String::new(), enabled, ours: false, settings: None, log: None, folder: self.path(PAKS), id });
-        }
-        out.sort_by_key(|m| (!m.ours, m.kind == Kind::Pak, m.name.to_lowercase()));
+        out.sort_by_key(|m| (!m.known, m.kind == Kind::Pak, m.name.to_lowercase()));
         out
     }
 
@@ -245,51 +269,86 @@ impl Game {
         if z.len() > MAX_FILES {
             bail!("too many files for a mod package");
         }
-        let mut files = Vec::new();
-        let mut mods = Vec::new();
+        let mut names = Vec::new();
         for i in 0..z.len() {
-            let mut f = z.by_index(i)?;
-            if f.is_dir() {
-                continue;
+            let f = z.by_index(i)?;
+            if !f.is_dir() {
+                names.push(f.name()?.into_owned());
             }
-            let name = f.name()?.into_owned();
-            let Some(rel) = inside(&name)? else { continue };
+        }
+        let stem = zip.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let placed = places(&names, &stem)?;
+        let left_out = names.len() - placed.len();
+        if placed.is_empty() {
+            bail!("no mod for this game was found in the zip");
+        }
+
+        let mut data: BTreeMap<&str, Vec<u8>> = BTreeMap::new();
+        for (name, rel) in &placed {
+            let f = z.by_name(name)?;
             if f.size() > MAX_FILE {
                 bail!("{name} is too large for a mod package");
             }
-            let mut data = Vec::new();
-            f.by_ref().take(MAX_FILE).read_to_end(&mut data).with_context(|| format!("reading {name}"))?;
-            if let Some(id) = rel.strip_prefix(&format!("{MODS}/")).and_then(|r| r.strip_suffix("/Scripts/main.lua")) {
-                let now = fs::read_to_string(self.path(&rel)).ok().map(|t| lua_version(&t).unwrap_or_else(|| "?".into()));
-                mods.push((id.to_owned(), now, lua_version(&String::from_utf8_lossy(&data)).unwrap_or_else(|| "?".into())));
+            let mut d = Vec::new();
+            f.take(MAX_FILE).read_to_end(&mut d).with_context(|| format!("reading {name}"))?;
+            data.insert(rel, d);
+        }
+
+        // Which mods these are, and which of their files are the player's.
+        let mut mods = Vec::new();
+        let mut keep: Vec<String> = Vec::new();
+        let mut switch_on = Vec::new();
+        let zip_txt = data.get(format!("{MODS}/mods.txt").as_str()).map(|d| String::from_utf8_lossy(d).into_owned()).unwrap_or_default();
+        let ids: BTreeSet<String> = data.keys().filter_map(|r| mod_of(r)).collect();
+        for id in ids {
+            let dir = format!("{MODS}/{id}");
+            let version = |json: Option<Vec<u8>>, lua: Option<Vec<u8>>, keep: &mut Vec<String>| {
+                let a = json.and_then(|j| About::read(&j)).unwrap_or_default();
+                keep.extend(a.keep.iter().map(|k| format!("{dir}/{}", k.replace('\\', "/")).to_ascii_lowercase()));
+                if a.version.is_empty() { lua.and_then(|l| lua_version(&String::from_utf8_lossy(&l))).unwrap_or_default() } else { a.version }
+            };
+            let (json, lua, dll) = (format!("{dir}/mod.json"), format!("{dir}/Scripts/main.lua"), format!("{dir}/dlls/main.dll"));
+            let there = self.path(&lua).is_file() || self.path(&dll).is_file();
+            let now = version(fs::read(self.path(&json)).ok(), fs::read(self.path(&lua)).ok(), &mut keep);
+            let new = version(data.get(json.as_str()).cloned(), data.get(lua.as_str()).cloned(), &mut keep);
+            // A new mod that nothing switches on would sit there doing nothing.
+            let flag = format!("{dir}/enabled.txt");
+            let txt = self.mods_txt();
+            if !there && !data.contains_key(flag.as_str()) && mods_txt_state(&txt, &id).is_none() && mods_txt_state(&zip_txt, &id).is_none_or(|on| on && !txt.is_empty()) {
+                switch_on.push((String::new(), flag, Action::Add));
+            }
+            mods.push((id, there.then_some(now), new));
+        }
+
+        let mut files = Vec::new();
+        for (name, rel) in &placed {
+            let new = &data[rel.as_str()];
+            let mut rel = rel.clone();
+            let mut off = false;
+            // All mods off: the loader is updated under the name it has then.
+            if rel == format!("{WIN64}/{LOADER}") && self.mods_on() == Some(false) {
+                rel = format!("{WIN64}/{LOADER_OFF}");
+            } else if rel.ends_with("/enabled.txt") {
+                off = self.was_off(&rel); // A mod that was switched off stays off.
             }
             let action = match fs::read(self.path(&rel)) {
-                Ok(old) if old == data => Action::Same,
-                Ok(_) if players_own(&rel) => Action::Keep,
+                Ok(old) if old == *new => Action::Same,
+                Ok(_) if players_own(&rel) || keep.contains(&rel.to_ascii_lowercase()) => Action::Keep,
                 Ok(_) => Action::Replace,
-                // A mod that was switched off stays off.
-                Err(_) if rel.ends_with("/enabled.txt") && self.was_off(&rel) => Action::Keep,
-                // So do all mods.
-                Err(_) if rel == format!("{WIN64}/{LOADER}") && self.mods_on() == Some(false) => {
-                    files.push((name, format!("{WIN64}/{LOADER_OFF}"), Action::Replace));
-                    continue;
-                }
+                Err(_) if off => Action::Keep,
                 Err(_) => Action::Add,
             };
-            files.push((name, rel, action));
+            files.push((name.clone(), rel, action));
         }
-        if files.is_empty() {
-            bail!("this zip is not a mod package: it has no {ROOT} folder");
-        }
-        mods.sort();
-        Ok(Plan { zip: zip.into(), files, mods })
+        files.extend(switch_on);
+        Ok(Plan { zip: zip.into(), files, mods, left_out })
     }
 
     fn was_off(&self, flag: &str) -> bool {
         let folder = self.path(flag.trim_end_matches("/enabled.txt"));
         let id = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // Installed, with no flag, and mods.txt does not switch it on either.
-        folder.join("Scripts/main.lua").is_file() && mods_txt_state(&self.mods_txt(), &id) != Some(true)
+        (folder.join("Scripts/main.lua").is_file() || folder.join("dlls/main.dll").is_file()) && mods_txt_state(&self.mods_txt(), &id) != Some(true)
     }
 
     /// Writes the package, after saving every file it replaces under `backups`. If anything
@@ -329,7 +388,10 @@ impl Game {
         for (name, rel, a) in &plan.files {
             if matches!(a, Action::Add | Action::Replace) {
                 let mut data = Vec::new();
-                z.by_name(name)?.take(MAX_FILE).read_to_end(&mut data).with_context(|| format!("reading {name}"))?;
+                // No name: the empty enabled.txt that the zip did not bring.
+                if !name.is_empty() {
+                    z.by_name(name)?.take(MAX_FILE).read_to_end(&mut data).with_context(|| format!("reading {name}"))?;
+                }
                 let to = self.path(rel);
                 fs::create_dir_all(to.parent().context("no parent")?)?;
                 write_whole(&to, &data)?;
@@ -387,7 +449,7 @@ impl Game {
         if let Ok(d) = fs::read(self.loader_log()) {
             add("UE4SS.log".into(), &d)?;
         }
-        for m in mods.iter().filter(|m| m.kind == Kind::Ue4ss && m.ours) {
+        for m in mods.iter().filter(|m| m.kind == Kind::Ue4ss && m.known) {
             let mut names: Vec<_> = fs::read_dir(&m.folder)?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
             names.sort();
             let sessions: Vec<_> = names.iter().filter(|n| n.starts_with("session-")).rev().take(3).cloned().collect();
@@ -406,20 +468,108 @@ fn players_own(rel: &str) -> bool {
     ["settings.txt", "avatars.txt", "mods.txt", "ue4ss-settings.ini", "enabled.txt"].contains(&n.as_str())
 }
 
-/// Where a zip entry goes, under the game folder. `None` for what lies beside the game's folder
-/// in the zip (read-me files); an error for anything that points somewhere it has no business.
-fn inside(name: &str) -> Result<Option<String>> {
-    let parts: Vec<&str> = name.split(['/', '\\']).collect();
-    if parts.iter().any(|p| *p == ".." || p.contains(':')) || name.starts_with(['/', '\\']) {
-        bail!("the zip has an unsafe path: {name}");
+/// Where the zip's files go, as (name in the zip, path under the game folder). Files that belong
+/// to no mod are not in it; a path that points out of the zip is an error.
+fn places(names: &[String], stem: &str) -> Result<Vec<(String, String)>> {
+    let split = |n: &str| n.split(['/', '\\']).map(str::to_owned).collect::<Vec<_>>();
+    for n in names {
+        if split(n).iter().any(|p| p.is_empty() || p.contains(':') || p.ends_with(['.', ' '])) {
+            bail!("the zip has an unsafe path: {n}");
+        }
     }
-    let Some(i) = parts.iter().position(|p| *p == ROOT) else { return Ok(None) };
-    let rel = parts[i..].join("/");
-    let ok = rel == format!("{WIN64}/{LOADER}") || rel.starts_with(&format!("{UE4SS}/")) || rel.starts_with(&format!("{PAKS}/"));
-    if !ok || parts.iter().any(|p| p.is_empty() || p.ends_with(['.', ' '])) {
-        bail!("the zip wants to write {rel}, which is not a place for mods");
+    // Mods packed as a bare folder, or with no folder at all: where Scripts\main.lua is.
+    let mut roots: Vec<Vec<String>> = Vec::new();
+    for p in names.iter().map(|n| split(n)).filter(|p| known_place(p).is_none()) {
+        if let [root @ .., a, b] = &p[..]
+            && ((a.eq_ignore_ascii_case("Scripts") && b.eq_ignore_ascii_case("main.lua")) || (a.eq_ignore_ascii_case("dlls") && b.eq_ignore_ascii_case("main.dll")))
+            && !roots.iter().any(|r| r == root)
+        {
+            roots.push(root.to_vec());
+        }
     }
-    Ok(Some(rel))
+    let mut out: Vec<(String, String)> = Vec::new();
+    for n in names {
+        let p = split(n);
+        let rel = known_place(&p).or_else(|| {
+            let root = roots.iter().filter(|r| p.starts_with(r)).max_by_key(|r| r.len())?;
+            let id = root.last().cloned().unwrap_or_else(|| id_from(stem));
+            Some(format!("{MODS}/{id}/{}", p[root.len()..].join("/")))
+        });
+        let rel = rel.or_else(|| {
+            let f = p.last()?;
+            [".pak", ".ucas", ".utoc"].iter().any(|e| f.to_ascii_lowercase().ends_with(e)).then(|| format!("{PAKS}/{f}"))
+        });
+        if let Some(rel) = rel {
+            if out.iter().any(|o| o.1.eq_ignore_ascii_case(&rel)) {
+                bail!("the zip has several files for {rel}. It may hold versions to choose from: unpack it and zip the one you want");
+            }
+            out.push((n.clone(), rel));
+        }
+    }
+    // The loader's two halves belong together: one without the other may not start.
+    let loader = [format!("{WIN64}/{LOADER}"), format!("{UE4SS}/UE4SS.dll")];
+    if !loader.iter().all(|l| out.iter().any(|o| o.1.eq_ignore_ascii_case(l))) {
+        out.retain(|o| !loader.iter().any(|l| o.1.eq_ignore_ascii_case(l)));
+    }
+    // A read-me beside the only mod belongs to it.
+    let ids: BTreeSet<String> = out.iter().filter_map(|o| mod_of(&o.1)).collect();
+    if let Some(id) = ids.first().filter(|_| ids.len() == 1) {
+        let dir = format!("{MODS}/{id}/");
+        if !out.iter().any(|o| o.1.strip_prefix(&dir).is_some_and(is_readme)) {
+            let beside = names.iter().find(|n| is_readme(split(n).last().map_or("", |f| f.as_str())) && !out.iter().any(|o| o.0 == **n));
+            if let Some(n) = beside {
+                out.push((n.clone(), format!("{dir}{}", split(n).last().cloned().unwrap_or_default())));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The place of a file whose path in the zip names one of the game's mod folders.
+fn known_place(p: &[String]) -> Option<String> {
+    let at = |n: &str| p.iter().position(|x| x.eq_ignore_ascii_case(n)).filter(|i| i + 1 < p.len());
+    for (n, to) in [("~mods", PAKS), ("LogicMods", LOGIC)] {
+        if let Some(i) = at(n) {
+            return Some(format!("{to}/{}", p[i + 1..].join("/")));
+        }
+    }
+    for (n, to) in [("Mods", MODS), ("ue4ss", UE4SS)] {
+        if let Some(i) = at(n) {
+            return Some(format!("{to}/{}", p[i + 1..].join("/")));
+        }
+    }
+    p.last()?.eq_ignore_ascii_case(LOADER).then(|| format!("{WIN64}/{LOADER}"))
+}
+
+/// The mod a path makes: the folder that holds Scripts\main.lua or dlls\main.dll.
+fn mod_of(rel: &str) -> Option<String> {
+    let (id, file) = rel.strip_prefix(MODS)?.strip_prefix('/')?.split_once('/')?;
+    ["scripts/main.lua", "dlls/main.dll"].contains(&file.to_ascii_lowercase().as_str()).then(|| id.to_owned())
+}
+
+/// A folder name from a zip's name: "Cool Mod-12-1-0" and "Cool Mod v1.0" are "Cool Mod".
+fn id_from(stem: &str) -> String {
+    let b = stem.as_bytes();
+    let end = (1..b.len()).find(|&i| {
+        let rest = stem.get(i + 1..).unwrap_or_default();
+        b"-_ (".contains(&b[i]) && rest.strip_prefix(['v', 'V']).unwrap_or(rest).starts_with(|c: char| c.is_ascii_digit())
+    });
+    stem[..end.unwrap_or(b.len())].trim().to_owned()
+}
+
+fn is_readme(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("readme") && (n == "readme" || n.ends_with(".md") || n.ends_with(".txt"))
+}
+fn find_readme(folder: &Path) -> Option<PathBuf> {
+    let mut v: Vec<_> = fs::read_dir(folder).ok()?.flatten().filter(|e| is_readme(&e.file_name().to_string_lossy())).map(|e| e.path()).collect();
+    v.sort();
+    v.into_iter().next()
+}
+/// A file a mod.json names, if it is there and inside the mod's folder.
+fn in_folder(folder: &Path, name: &str) -> Option<PathBuf> {
+    let inside = !name.is_empty() && Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    Some(folder.join(name)).filter(|p| inside && p.is_file())
 }
 
 /// `local VERSION = "1.2.3"` in a mod's main.lua.
@@ -514,7 +664,7 @@ mod tests {
         let lua = format!("local VERSION = \"{v}\"\n");
         let m = format!("ItR2Mods/{MODS}/A");
         zip_of(t, &format!("p{v}.zip"), &[
-            ("ItR2Mods/README.txt", "x"), (&format!("ItR2Mods/{WIN64}/dwmapi.dll"), v), (&format!("ItR2Mods/{UE4SS}/UE4SS-settings.ini"), "theirs"),
+            ("ItR2Mods/README.txt", "x"), (&format!("ItR2Mods/{WIN64}/dwmapi.dll"), v), (&format!("ItR2Mods/{UE4SS}/UE4SS.dll"), v), (&format!("ItR2Mods/{UE4SS}/UE4SS-settings.ini"), "theirs"),
             (&format!("{m}/Scripts/main.lua"), &lua), (&format!("{m}/enabled.txt"), ""), (&format!("{m}/settings.txt"), "default"),
         ])
     }
@@ -568,9 +718,11 @@ mod tests {
     fn zips_cannot_write_elsewhere() {
         let (t, g) = game("unsafe");
         for bad in ["IntoTheRadius2/../../evil.txt", "/IntoTheRadius2/x", "C:/IntoTheRadius2/x", "IntoTheRadius2\\..\\x", "IntoTheRadius2/Binaries/Win64/evil.exe",
-            "IntoTheRadius2/Binaries/Win64/ue4ss/Mods/A./x", "IntoTheRadius2/Content/Paks/pakchunk0.pak"] {
+            "IntoTheRadius2/Binaries/Win64/ue4ss/Mods/A./x"] {
             assert!(g.plan(&zip_of(&t, "bad.zip", &[(bad, "x")])).is_err(), "{bad}");
         }
+        let p = g.plan(&zip_of(&t, "pak.zip", &[("IntoTheRadius2/Content/Paks/pakchunk0.pak", "x")])).unwrap();
+        assert_eq!(p.files[0].1, format!("{PAKS}/pakchunk0.pak"), "never over the game's own");
         assert!(g.plan(&zip_of(&t, "none.zip", &[("readme.txt", "x")])).is_err());
     }
 
@@ -616,6 +768,62 @@ mod tests {
         put(g.loader_log(), "log");
         assert_eq!(g.list()[0].name, "The A mod");
         assert_eq!(g.collect_logs(&t.0.join("logs.zip")).unwrap(), 4);
+    }
+
+    /// Installs a zip with these files and lists what is there.
+    fn other(tag: &str, zip: &str, files: &[(&str, &str)]) -> (Tmp, Game, Vec<Mod>) {
+        let (t, g) = game(tag);
+        g.install(&g.plan(&zip_of(&t, zip, files)).unwrap(), &t.0.join("b")).unwrap();
+        let l = g.list();
+        (t, g, l)
+    }
+
+    #[test]
+    fn zips_of_other_people_are_understood() {
+        let lua = ("Scripts/main.lua", "print(1)");
+        for (tag, zip, files) in [
+            ("bare", "Torch v1.2.zip", vec![lua, ("README.txt", "hi")]),
+            ("folder", "x.zip", vec![("Torch/Scripts/main.lua", ""), ("README.md", "hi"), ("Torch/notes/a.txt", "")]),
+            ("mods", "x.zip", vec![("Mods/Torch/scripts/main.lua", ""), ("Mods/Torch/readme.md", "hi")]),
+            ("win64", "x.zip", vec![("Torch 1.0/Binaries/Win64/ue4ss/Mods/Torch/Scripts/main.lua", ""), ("Torch 1.0/readme.md", "hi")]),
+            ("cpp", "x.zip", vec![("Torch/dlls/main.dll", ""), ("Torch/README.md", "hi")]),
+            ("txt", "x.zip", vec![("ue4ss/Mods/mods.txt", "Torch : 1\n"), ("ue4ss/Mods/Torch/Scripts/main.lua", ""), ("readme.txt", "hi")]),
+        ] {
+            let (_t, _g, l) = other(tag, zip, &files);
+            assert_eq!(l.len(), 1, "{tag}");
+            assert!(l[0].id == "Torch" && l[0].enabled && l[0].readme.is_some(), "{tag}: {:?}", l[0]);
+        }
+        let (_t, g, l) = other("pak", "x.zip", &[("Nice/Nice_P.pak", ""), ("Nice/Nice_P.utoc", ""), ("Nice/picture.jpg", ""), ("LogicMods/L.pak", "")]);
+        assert_eq!(l.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["L", "Nice_P"]);
+        assert!(g.path(LOGIC).join("L.pak").is_file());
+        let (t, g) = game("choose");
+        assert!(g.plan(&zip_of(&t, "c.zip", &[("Red/a.pak", "1"), ("Blue/a.pak", "2")])).is_err());
+    }
+
+    #[test]
+    fn half_a_loader_is_left_out() {
+        let (t, g) = game("half");
+        let p = g.plan(&zip_of(&t, "h.zip", &[("dwmapi.dll", "old"), ("Mods/A/Scripts/main.lua", "")])).unwrap();
+        assert_eq!((p.left_out, p.mods.len()), (1, 1));
+        assert!(!p.files.iter().any(|f| f.1.ends_with(LOADER)));
+    }
+
+    #[test]
+    fn mod_json_tells_author_version_and_what_to_keep() {
+        let json = |v: &str| format!("\u{feff}{{\"name\":\"The Torch\",\"version\":\"{v}\",\"author\":\"Somebody\",\"readme\":\"docs/help.txt\",\"settings\":\"..\\\\x\",\"keep\":[\"config.lua\"],\"later\":1}}");
+        let files = |v: &str| [("Torch/Scripts/main.lua".to_owned(), v.to_owned()), ("Torch/mod.json".into(), json(v)), ("Torch/docs/help.txt".into(), "h".into()), ("Torch/config.lua".into(), v.into())];
+        let (t, g) = game("json");
+        let b = t.0.join("b");
+        for v in ["1.0", "1.1"] {
+            let f = files(v);
+            let p = g.plan(&zip_of(&t, "t.zip", &f.iter().map(|x| (x.0.as_str(), x.1.as_str())).collect::<Vec<_>>())).unwrap();
+            assert_eq!(p.mods, [("Torch".to_owned(), (v == "1.1").then(|| "1.0".to_owned()), v.to_owned())]);
+            g.install(&p, &b).unwrap();
+        }
+        let m = &g.list()[0];
+        assert_eq!((m.name.as_str(), m.author.as_str(), m.version.as_str()), ("The Torch", "Somebody", "1.1"));
+        assert!(m.readme.as_ref().unwrap().ends_with("docs/help.txt") && m.settings.is_none());
+        assert_eq!(read(&g, &format!("{MODS}/Torch/config.lua")), "1.0");
     }
 
     /// With a copy of a real game folder: ITR2MM_GAME=<folder> ITR2MM_ZIP=<package>, and

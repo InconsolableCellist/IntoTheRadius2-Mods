@@ -19,7 +19,7 @@
 -- and no per-tick logging. The dev test harness (harness.lua) is loaded only in the
 -- dev game copy, never from a real install.
 
-local VERSION = "0.2.2"
+local VERSION = "0.2.3"
 local LOADED_AT = os.clock()
 local NAME = "ItR2 Avatars"
 local TAG = "[ItR2Avatar] "
