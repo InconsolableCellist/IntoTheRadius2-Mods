@@ -38,8 +38,11 @@ noise_voices = on
 # The constant sound a fragment makes while it is near. (on or off)
 noise_idle = on
 
-# Enemies shooting. (on or off)
+# A red arc, SHOTS, toward an enemy shooting outside your view. (on or off)
 gunfire = on
+
+# A green arc with the player's name toward another player shooting outside your view. (on or off)
+friend_gunfire = on
 
 # Gunfire farther away gets no arc. (5 to 300)
 gunfire_range_meters = 80

@@ -66,22 +66,22 @@ return function(M)
         elseif name:find("Mimic") then return "mimic" elseif name:find("Cube") then return "boss" end
         return "enemy"
     end
-    function W.refresh_enemies()
+    function W.refresh_enemies(turn)
         local seen = {}
-        for _, class in ipairs(ENEMY_CLASSES) do
-            for _, a in ipairs(M.actors(class)) do
+        do
+            for _, a in ipairs(M.actors(ENEMY_CLASSES[turn])) do
                 local key = addr(a)
                 seen[key] = true
                 local e = W.enemies[key]
                 if not e or not valid(e.actor) then
                     local name = a:GetClass():GetFName():ToString()
                     W.count = W.count + 1
-                    W.enemies[key] = { actor = a, key = key, seq = W.count, cls = addr(a:GetClass()), name = name, kind = kind_of(name), move = {}, voice = {}, gun = {}, idle = {}, extra = {}, born = M.clock() }
+                    W.enemies[key] = { actor = a, key = key, class = turn, seq = W.count, cls = addr(a:GetClass()), name = name, kind = kind_of(name), move = {}, voice = {}, gun = {}, idle = {}, extra = {}, born = M.clock() }
                     signal("enemy of class " .. name)
                 end
             end
         end
-        for key in pairs(W.enemies) do if not seen[key] then W.enemies[key] = nil end end
+        for key, e in pairs(W.enemies) do if e.class == turn and not seen[key] then W.enemies[key] = nil end end
     end
     function W.enemy_pos(key)
         local e = W.enemies[key]
@@ -278,7 +278,8 @@ return function(M)
         W.queue = {}
         local cfg = M.S()
         for _, ev in ipairs(q) do
-            if ev.kind == "sound" then M.on_sound(ev)
+            if ev.kind == "shot" then M.on_player_shot(ev.pos)
+            elseif ev.kind == "sound" then M.on_sound(ev)
             elseif ev.kind == "discharge" then M.on_discharge(ev)
             else
                 local e = W.enemies[ev.who]
@@ -299,6 +300,12 @@ return function(M)
     ---------------------------------------------------------------------------------------
     function W.poll_world(w, now, head)
         local a, cfg = w.actor, M.S()
+        -- Far off, an anomaly is not asked again: it stays about where it is, and a zone has a
+        -- thousand of them. (The list itself is made anew twice a minute.)
+        if w.kind == "anomaly" and w.pos then
+            local d = dist(w.pos, head)
+            if d > cfg.anomaly_range_meters + 60 then w.next = later(now, d, cfg.anomaly_range_meters + 60, 10, 4) + (w.seq % 10) * 0.05; return end
+        end
         if not same(w) then W.worlds[w.key] = nil; return end
         w.pos = pos_of(a)
         local limit = w.kind == "anomaly" and cfg.anomaly_range_meters or cfg.mission_item_range_meters
@@ -393,7 +400,13 @@ return function(M)
     local MELEE = AI .. "Misc/BPC_NPCMeleeAttack.BPC_NPCMeleeAttack_C:"
     local ANOM = "/Game/ITR2/BPs/Anomalies/"
     local function discharge(ctx) note("discharge", addr(ctx:get())) end
+    -- A player's gun (mimics have their own kind): the shot as it is sent to everybody, and the
+    -- sound it plays here. Which of the two another player's gun runs on this PC is not known
+    -- yet; one is enough. Only the place is noted.
+    local function gun(actor) return function(ctx) note("shot", nil, { pos = pos_of(ctx:get(), not actor) }) end end
+    local GUN = "/Game/ITR2/BPs/Items/Firearms/BPA_RadiusFirearmBase.BPA_RadiusFirearmBase_C:"
     W.HOOKS = {
+        { GUN .. "PlayShootSound", gun(true) },
         { MIMIC .. "OnStartFire", self_actor("fire") },
         { MIMIC .. "OnStartBurstFire", self_actor("fire") },
         { MIMIC .. "OnStopFire", self_actor("ceasefire") },
@@ -416,7 +429,7 @@ return function(M)
         if valid(s) and valid(c) then note("sound", nil, { name = s:GetFName():ToString(), pos = pos_of(c, true) }) end
     end
     local GS = "/Script/Engine.GameplayStatics:"
-    W.NATIVE = { { GS .. "PlaySoundAtLocation", at_place }, { GS .. "SpawnSoundAtLocation", at_place }, { GS .. "SpawnSoundAttached", attached } }
+    W.NATIVE = { { "/Script/IntoTheRadius2.RadiusFirearmComponent:MulticastShootProjectile", gun(false) }, { GS .. "PlaySoundAtLocation", at_place }, { GS .. "SpawnSoundAtLocation", at_place }, { GS .. "SpawnSoundAttached", attached } }
 
     local function guarded(h)
         return function(...)

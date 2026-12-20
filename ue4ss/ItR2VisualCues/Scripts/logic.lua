@@ -27,7 +27,8 @@ L.SPEC = {
     B("noise_footsteps", true, "A moving enemy makes footsteps. One that stands still makes none."),
     B("noise_voices", true, "Enemy voices, attacks and reloads."),
     B("noise_idle", true, "The constant sound a fragment makes while it is near."),
-    B("gunfire", true, "Enemies shooting."),
+    B("gunfire", true, "A red arc, SHOTS, toward an enemy shooting outside your view."),
+    B("friend_gunfire", true, "A green arc with the player's name toward another player shooting outside your view."),
     N("gunfire_range_meters", 80, 5, 300, "Gunfire farther away gets no arc."),
     N("noise_duration_seconds", 2.5, 0.5, 30, "How long an arc stays after the enemy's last sound."),
     N("noise_max_seconds", 6, 0, 120, "An arc fades after this long even if the enemy keeps making noise. 0 = never."),
@@ -398,6 +399,23 @@ function L.point_raise(ps, now, key, cue, seconds, gap)
     ps.list[key] = cue
     return true
 end
+-- For something that goes on (a burst): the cue there already lasts longer and moves along,
+-- without starting over. Returns "new" when there was none.
+function L.point_keep(ps, now, key, cue, seconds)
+    local c = ps.list[key]
+    if c and now < c.till then c.pos, c.till = cue.pos, now + seconds; return "more" end
+    L.point_raise(ps, now, key, cue, seconds)
+    return "new"
+end
+-- Who fired: the player nearest to the gun, within arm's reach. players: { pos, ... }
+function L.shooter(p, players)
+    local best, bd = nil, 1.5
+    for _, q in ipairs(players) do
+        local d = q.pos and math.sqrt((q.pos.x - p.x) ^ 2 + (q.pos.y - p.y) ^ 2 + (q.pos.z - p.z) ^ 2) or 99
+        if d < bd then best, bd = q, d end
+    end
+    return best
+end
 function L.point_tick(ps, now)
     local out = {}
     for key, c in pairs(ps.list) do
@@ -495,7 +513,7 @@ end
 ---------------------------------------------------------------------------------------------
 L.COLORS = {
     call = { 0.30, 0.90, 1.00 }, noise = { 1.00, 0.50, 0.15 }, urgent = { 1.00, 0.22, 0.18 },
-    boss = { 1.00, 0.30, 0.80 }, world = { 0.75, 0.55, 1.00 }, text = { 1.00, 1.00, 1.00 },
+    friend = { 0.35, 1.00, 0.50 }, boss = { 1.00, 0.30, 0.80 }, world = { 0.75, 0.55, 1.00 }, text = { 1.00, 1.00, 1.00 },
     -- route marks: one colour a player, the same on every PC
     mark1 = { 0.25, 1.00, 0.45 }, mark2 = { 1.00, 0.85, 0.15 }, mark3 = { 0.35, 0.75, 1.00 }, mark4 = { 1.00, 0.45, 0.85 },
 }

@@ -10,7 +10,7 @@
 -- two threads in one Lua state crashed the game (avatar mod, 2026-12-13): never use it here.
 -- The game's input is only read, never blocked or changed.
 
-local VERSION = "0.2.2"
+local VERSION = "0.2.3"
 local NAME = "ItR2 VisualCues"
 local TAG = "[ItR2VisualCues] "
 local MODDIR = (debug.getinfo(1, "S").source:match("^@(.*[\\/])") or ""):gsub("[Ss]cripts[\\/]$", "")
@@ -96,7 +96,7 @@ local function load_settings()
     elseif #changed > 0 then event("settings.txt: %s", table.concat(changed, ", ")) end
 end
 load_settings()
-M.wants_sounds = function() return S.enabled and (S.noise or S.boss or S.anomalies or S.sound_rules or S.log_sounds) end
+M.wants_sounds = function() return S.enabled and (S.noise or S.boss or S.anomalies or S.sound_rules or S.log_sounds or S.friend_gunfire) end
 
 ---------------------------------------------------------------------------------------------
 -- Finding things in the game
@@ -231,7 +231,8 @@ local function refresh_players()
     for _, p in ipairs(M.actors("/Script/IntoTheRadius2.RadiusPlayerCharacter")) do
         if not valid(pawn) or addr(p) ~= addr(pawn) then
             local ps = safe(function() return p.PlayerState end)
-            players[#players + 1] = { pawn = p, pid = valid(ps) and safe(function() return math.tointeger(ps:GetPlayerId()) end) or nil }
+            players[#players + 1] = { pawn = p, pid = valid(ps) and safe(function() return math.tointeger(ps:GetPlayerId()) end) or nil,
+                name = valid(ps) and safe(function() return ps:GetPlayerName():ToString() end) or nil }
         end
     end
 end
@@ -258,8 +259,32 @@ end)
 local counts = { calls_in = 0, calls_out = 0, points = 0 }
 local function cue(f, ...) write_line(fmt(f, ...)); if M.on_cue then M.on_cue(fmt(f, ...)) end end
 
+-- A shot outside your view: one arc a direction for enemies, one for each friend.
+local function shots(key, pos, label, color, what)
+    if not S.enabled or not head or not pos or L.sees(head, pos, S.view_angle) then return end
+    local _, _, d = L.bearing(head, pos)
+    if d > S.gunfire_range_meters then return end
+    if L.point_keep(points, os.clock(), key, { pos = pos, label = label, color = color, priority = 60 }, 2) == "new" then
+        counts.points = counts.points + 1
+        cue("cue shots: %s, %s", what, L.where(head, pos))
+    end
+end
+M.on_player_shot = function(pos)
+    if not S.friend_gunfire or not head then return end
+    local list = { { pos = head, me = true } }
+    for _, p in ipairs(players) do list[#list + 1] = p end
+    local p = L.shooter(pos, list)
+    if not p or p.me then return end
+    W.signal("another player's shot")
+    shots("shots" .. (p.pid or "?"), p.pos, L.short_name(p.name or "FRIEND"), "friend", p.name or "another player")
+end
+
 M.on_enemy = function(e, kind)
     if not S.enabled or not head then return end
+    if kind == "gunfire" then
+        if S.noise then shots("shots " .. L.sector((L.bearing(head, e.pos))), e.pos, "SHOTS", "urgent", fmt("%s (%s)", e.kind, e.name)) end
+        return
+    end
     if L.noise_report(noise, os.clock(), e.key, kind, e.pos, head, S) == "new" then
         cue("cue noise: %s from %s (%s), %s", kind, e.kind, e.name, L.where(head, e.pos))
     end
@@ -400,9 +425,10 @@ end
 
 -- What the game itself does with the stick clicks, from its input mappings (once, for the
 -- log and status.md: the class dumps do not say).
-local clash = nil
+local clash, mapping_tries = nil, 0
 local function read_mappings()
-    if clash then return end
+    if clash or mapping_tries >= 6 then return end
+    mapping_tries = mapping_tries + 1
     local found = {}
     for _, n in ipairs({ "Common", "LeftHanded", "RightHanded" }) do
         local path = "/Game/ITR2/Configurations/Input/RadiusInputContext_" .. n .. ".RadiusInputContext_" .. n
@@ -505,7 +531,7 @@ end
 local function panel_lines()
     if not S.enabled then return { NAME .. " " .. VERSION, "Off (enabled = off in settings.txt)" } end
     local on = {}
-    for _, p in ipairs({ { "noise", "enemy noise" }, { "gunfire", "gunfire" }, { "boss", "boss" }, { "anomalies", "anomalies" }, { "mission_items", "mission items" }, { "tide", "tide" }, { "mask", "mask" }, { "sound_rules", "sound rules" } }) do
+    for _, p in ipairs({ { "noise", "enemy noise" }, { "gunfire", "gunfire" }, { "friend_gunfire", "friends' gunfire" }, { "boss", "boss" }, { "anomalies", "anomalies" }, { "mission_items", "mission items" }, { "tide", "tide" }, { "mask", "mask" }, { "sound_rules", "sound rules" } }) do
         if S[p[1]] and (p[1] ~= "gunfire" or S.noise) then on[#on + 1] = p[2] end
     end
     return {
@@ -658,7 +684,9 @@ local function poll()
     if tick % 50 == 3 then run("hooks", W.hook_up) end
     if tick % 2 == 1 then run("route hands", MARKS.look, pawn) end
     if tick % 100 == 13 then run("mappings", read_mappings) end
-    if tick % (10 * slow) == 1 and (S.noise or S.boss) then run("find enemies", W.refresh_enemies) end
+    -- Three classes of enemies, one at a time, each once a second.
+    local turn = ({ [0] = 1, [3] = 2, [6] = 3 })[tick % (10 * slow)]
+    if turn and (S.noise or S.boss) then run("find enemies", W.refresh_enemies, turn) end
     if tick % (10 * slow) == 2 then refresh_players() end
     if tick % (10 * slow) == 7 and (S.anomalies or S.mission_items) then run("find anomalies and items", W.refresh_world) end
     if tick % 2 == 0 then place_players() end

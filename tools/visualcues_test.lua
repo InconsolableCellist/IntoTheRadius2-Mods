@@ -364,6 +364,7 @@ local function new_world(tag, authority, opts)
     end })
     local W2 = "/Game/ITR2/BPs/AI/Enemies/Mimic/BP_RadiusNPCCharacterMimicBase.BP_RadiusNPCCharacterMimicBase_C:"
     for _, f in ipairs({ "OnStartFire", "OnStartBurstFire", "OnStopFire", "Multicast_Reload" }) do static(W2 .. f, "Function") end
+    static("/Script/IntoTheRadius2.RadiusFirearmComponent:MulticastShootProjectile", "Function")
     for _, f in ipairs({ "PlaySoundAtLocation", "SpawnSoundAtLocation", "SpawnSoundAttached" }) do static("/Script/Engine.GameplayStatics:" .. f, "Function") end
     w.MIMIC, w.statics = W2, statics
     static("/Script/Engine.Default__KismetSystemLibrary", "Lib", { LineTraceSingle = function(_, ctx, from, to, _, _, _, _, hit)
@@ -547,7 +548,7 @@ local w = new_world("solo", true)
 local me = w.pawn(256, "Deaf Fox", 0, 0)
 w.pawns, w.pcs = { me.obj }, { w.pc(me, true) }
 w.start()
-check("starts and says so", w.has("ItR2 VisualCues 0%.2%.2 loaded"), 1)
+check("starts and says so", w.has("ItR2 VisualCues 0%.2%.3 loaded"), 1)
 check("writes settings.txt when it is missing", w.files[ROOT .. "/settings.txt"], L.default_settings_text())
 run({ w }, 3)
 no_errors(w, "three quiet seconds without an error")
@@ -558,7 +559,7 @@ check("desktop panel is up", w.panel ~= nil, true)
 local slot = OBJ[OBJ[OBJ[w.panel].f.PlayerName_txt].f.GetParent()].f.GetParent()
 slot = OBJ[OBJ[slot].f.Slot].calls
 check("at the bottom left", slot.SetAnchors[1].Minimum.X .. " " .. slot.SetAnchors[1].Minimum.Y .. ", " .. slot.SetPosition[1].X .. " " .. slot.SetPosition[1].Y, "0 1, 12 -12")
-check("with the version", OBJ[OBJ[w.panel].f.PlayerName_txt].calls.SetText[1]:match("^[^\n]+"), "ItR2 VisualCues 0.2.2")
+check("with the version", OBJ[OBJ[w.panel].f.PlayerName_txt].calls.SetText[1]:match("^[^\n]+"), "ItR2 VisualCues 0.2.3")
 -- A mimic behind you
 local voice, gun = audio("AttachedSound"), audio("FireAudio")
 local render = obj("BPC_AIActionRender_C", { AttachedSound = voice.obj, ActionRenderInfo = { ActionTag = { TagName = fname("None") }, RandSoundsArrayIndex = 0 } })
@@ -601,7 +602,7 @@ voice.on = false
 w.hook(w.MIMIC .. "OnStartFire", mimic.obj)
 run({ w }, 0.5)
 check("gunfire 50 m away does", #w.arcs(), 1)
-check("named in the log", w.has("cue noise: gunfire from mimic"), 1)
+check("named in the log", w.has("cue shots: mimic %("), 1)
 w.hook(w.MIMIC .. "OnStopFire", mimic.obj)
 run({ w }, 4)
 check("cease fire ends it", #w.arcs(), 0)
@@ -765,6 +766,27 @@ check("harness: the HUD was drawn", x.has("HUD drawn"), 1)
 check("harness: no error of its own", x.has("harness: error"), 0)
 -- (the pictures and the spawn need the real engine: the stand-in has neither)
 
+-- Another player shoots
+wipe_widgets()
+x = new_world("shots", true)
+me = x.pawn(1, "X", 0, 0)
+local ann = x.pawn(2, "Ann", -20, 0)
+x.pawns, x.pcs = { me.obj, ann.obj }, { x.pc(me, true) }
+x.start(); run({ x }, 8)
+local function gun_at(px, py) return obj("RadiusFirearmComponent", { K2_GetComponentLocation = function() return { X = px * 100, Y = py * 100, Z = 140 } end }) end
+local SHOT = "/Script/IntoTheRadius2.RadiusFirearmComponent:MulticastShootProjectile"
+x.hook(SHOT, gun_at(0.5, 0)); run({ x }, 0.5)
+check("shots: your own gives nothing", #x.arcs(), 0)
+x.hook(SHOT, gun_at(-10, 8)); run({ x }, 0.5)
+check("shots: a gun nobody holds gives nothing", #x.arcs(), 0)
+for _ = 1, 6 do x.hook(SHOT, gun_at(-19.6, 0.2)); run({ x }, 0.3) end
+near("shots: a friend behind you, an arc there", math.abs(x.arcs()[1] or 0), 180, 2)
+check("shots: one cue for the burst, with the name", x.has("cue shots: Ann, "), 1)
+run({ x }, 3); check("shots: gone soon after", #x.arcs(), 0)
+ann.x = 20; run({ x }, 0.5); x.hook(SHOT, gun_at(19.6, 0.2)); run({ x }, 0.5)
+check("shots: not for one you are looking at", #x.arcs(), 0)
+no_errors(x, "shots: no errors")
+
 -- Route marks, alone
 wipe_widgets()
 x = new_world("route", true)
@@ -863,8 +885,8 @@ end
 local all, go = net_game(true)
 local H, A, B, G = all[1], all[2], all[3], all[4]
 go(6)
-check("net: the host knows both", H.has("has VisualCues 0%.2%.2"), 2)
-check("net: the client knows the host", A.has("The host has VisualCues 0%.2%.2: calls work"), 1)
+check("net: the host knows both", H.has("has VisualCues 0%.2%.3"), 2)
+check("net: the client knows the host", A.has("The host has VisualCues 0%.2%.3: calls work"), 1)
 local function double(y) for _ = 1, 2 do y.down.ValveIndex_Left_Thumbstick_Click = true; go(0.06); y.down.ValveIndex_Left_Thumbstick_Click = nil; go(0.1) end end
 double(A); go(0.5)
 check("net: a client's call reaches the host", H.has("Call received from Ann e, 20%.%d m, behind"), 1)
