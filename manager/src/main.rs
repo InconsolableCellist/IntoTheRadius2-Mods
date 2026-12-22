@@ -436,7 +436,7 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
-    // For tests: --game <folder> [--backups <folder>] [--package <zip>] [--shot <png>]
+    // For tests: --game <folder> [--backups <folder>] [--package <zip>] [--shot <png>] [--renderer wgpu]
     let args: Vec<String> = std::env::args().collect();
     let arg = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).map(PathBuf::from);
     let game = match arg("--game") {
@@ -448,7 +448,38 @@ fn main() -> eframe::Result {
     if let Some(p) = arg("--package") {
         app.offer(&p);
     }
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([680.0, 620.0]).with_min_inner_size([520.0, 400.0]), ..Default::default() };
+    // OpenGL first; under Wine on some drivers (NVIDIA without a Mesa driver, 2026-12-22) glutin
+    // finds no configuration and eframe panics before the window opens. Then the manager starts
+    // itself again with wgpu (Vulkan or DX12; WGPU_BACKEND=vulkan picks one). A second try in
+    // this process could not reuse the event loop eframe keeps per thread, so it is a new process.
+    let wgpu = args.iter().position(|a| a == "--renderer").and_then(|i| args.get(i + 1)).is_some_and(|r| r == "wgpu");
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([680.0, 620.0]).with_min_inner_size([520.0, 400.0]),
+        renderer: if wgpu { eframe::Renderer::Wgpu } else { eframe::Renderer::Glow },
+        ..Default::default()
+    };
+    if wgpu {
+        return run(app, options);
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(app, options))) {
+        Ok(Ok(())) => Ok(()),
+        failed => {
+            eprintln!("OpenGL didn't work ({}), trying Vulkan/DX12 instead", match &failed {
+                Ok(Err(e)) => e.to_string(),
+                _ => "it panicked".into(),
+            });
+            let me = std::env::current_exe().map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;
+            let status = std::process::Command::new(me).args(&args[1..]).args(["--renderer", "wgpu"]).status().map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;
+            std::process::exit(status.code().unwrap_or(1));
+        }
+    }
+}
+
+fn run(app: App, options: eframe::NativeOptions) -> eframe::Result {
+    // For testing the fallback on a machine where OpenGL works.
+    if options.renderer == eframe::Renderer::Glow && std::env::var_os("ITR2MM_TEST_NO_GL").is_some() {
+        panic!("ITR2MM_TEST_NO_GL is set");
+    }
     eframe::run_native("ItR2 Mod Manager", options, Box::new(|cc| {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         cc.egui_ctx.all_styles_mut(|s| {
