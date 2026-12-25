@@ -3,10 +3,9 @@
 # The mod manager installs them, and they can be dragged into the game folder by hand: the top
 # folder in the zip is the game's own. No settings.txt, avatars.txt or mods.txt inside: those
 # are the player's. Each mod is switched on by its enabled.txt.
-# UE4SS and the cooked avatars come from the last full package, the mods from the two checkouts
-# (the avatar mod from this one; the copy beside VisualCues is older).
+# UE4SS and the shared avatar pak come from the last full package, the mods from this checkout.
 set -e
-R=/mnt/c/git/ItR2-Mods; V=/mnt/c/git/ItR2-Mods-visualcues; P=/mnt/c/dev/itr2-mod/package
+R=/mnt/c/git/ItR2-Mods; P=/mnt/c/dev/itr2-mod/package
 BASE=${BASE:-$P/ItR2Mods-20261219a.zip}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 unzip -q "$BASE" -d "$T/base"; B=$T/base/ItR2Mods/IntoTheRadius2; W=Binaries/Win64; MODS=$W/ue4ss/Mods
@@ -26,4 +25,4 @@ pack() { # checkout, mod folder, name in the zip's name
     if find "$o" -name settings.txt -o -name avatars.txt -o -name mods.txt -o -name harness.lua -o -name '*.slots.txt' -o -name 'pakchunk10[1-9]*' | grep .; then echo "must not ship"; exit 1; fi
     ( cd "$T/$2" && zip -q -r -X "$zip" IntoTheRadius2 ); ls -la "$zip"
 }
-pack $R ItR2Avatar Avatars; pack $V ItR2VisualCues VisualCues; pack $V ItR2BedFix BedFix; pack $V ItR2CrashFix CrashFix
+pack $R ItR2Avatar Avatars; pack $R ItR2VisualCues VisualCues; pack $R ItR2BedFix BedFix; pack $R ItR2CrashFix CrashFix
