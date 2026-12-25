@@ -64,10 +64,11 @@ otherwise only you see your points, and the mod says so.
 
 ## Install
 
-Needs UE4SS (the experimental 4.0 build the avatar mod uses). Copy this folder to
-`IntoTheRadius2\Binaries\Win64\ue4ss\Mods\ItR2VisualCues` and add the line
-`ItR2VisualCues : 1` to `Mods\mods.txt`, above the Keybinds lines (the zip and the mod manager do both). It works with or without
-ItR2Avatar. Leave `Scripts\harness.lua` out of a release: it is for development.
+The zip brings everything, UE4SS included: drag its `IntoTheRadius2` folder into the game folder,
+or drop the zip on the mod manager. By hand: the mod goes to
+`IntoTheRadius2\Binaries\Win64\ue4ss\Mods\ItR2VisualCues`, and the empty `enabled.txt` in it
+switches it on; `mods.txt` needs no line. It works with or without ItR2Avatar. Leave
+`Scripts\harness.lua` out of a release: it is for development.
 
 ## On the desktop
 

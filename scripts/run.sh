@@ -9,6 +9,8 @@ while true; do
   sleep 10
 done
 echo "lock taken $(date -Is)" >> $LOG
+# The Windows user whose Documents hold the saves (WSL's own user name may differ).
+WINUSER=${WINUSER:-$(cmd.exe /c 'echo %USERNAME%' 2>/dev/null | tr -d '\r\n')}
 SNAP=/mnt/c/dev/itr2-mod/savebackup/run-$TAG-$(date +%Y%m%d-%H%M%S)
 if ! { mkdir -p "$SNAP" && cp -rp "/mnt/c/Users/$WINUSER/Documents/My Games/IntoTheRadius2/." "$SNAP/"; }; then
   echo "save snapshot failed; not launching" | tee -a $LOG; rm -f $L/itr2; rmdir $L; exit 4

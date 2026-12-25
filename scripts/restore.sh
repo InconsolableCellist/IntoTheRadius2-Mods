@@ -3,6 +3,8 @@
 # run.sh took just before this run, verify by hash. Never an older backup: the player plays between runs.
 TAG=${1:-manual}
 B="$2"; [ -n "$B" ] && [ -d "$B" ] || { echo "restore: no snapshot given, nothing touched"; exit 2; }
+# The Windows user whose Documents hold the saves (WSL's own user name may differ).
+WINUSER=${WINUSER:-$(cmd.exe /c 'echo %USERNAME%' 2>/dev/null | tr -d '\r\n')}
 D="/mnt/c/Users/$WINUSER/Documents/My Games/IntoTheRadius2"
 Q="/mnt/c/dev/itr2-mod/savequarantine/$TAG"
 hashes() { ( cd "$1" && find . -type f -print0 | sort -z | xargs -0 sha256sum ); }
