@@ -14,7 +14,7 @@
 # To overrule what a player chose for themselves, on your PC only:
 #   force.<Steam name> = <avatar name> or none
 # ---------------------------------------------------------------------------------------------
-player.SteamName = Rex_Quest_12_No_Feathers_Modified_FurCheeks
+# player.YourSteamName = Rex_Quest_12_No_Feathers_Modified_FurCheeks
 # player.FriendsSteamName = RexFTSPSlessmaterialslots
 # force.AnotherFriendsSteamName = VoltexRex
 

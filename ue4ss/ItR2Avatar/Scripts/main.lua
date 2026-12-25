@@ -19,7 +19,7 @@
 -- and no per-tick logging. The dev test harness (harness.lua) is loaded only in the
 -- dev game copy, never from a real install.
 
-local VERSION = "0.2.4"
+local VERSION = "0.2.5"
 local LOADED_AT = os.clock()
 local NAME = "ItR2 Avatars"
 local TAG = "[ItR2Avatar] "
@@ -262,8 +262,9 @@ end
 
 -- avatars.txt: avatar.<file name> = mesh | anim class | slots, player.<Steam name> = <file name>|none,
 -- default = <file name>|none. Each player's avatar is chosen on every PC from this file.
--- avatars.default.txt comes with the mod and lists the avatars it brings; avatars.txt is the
--- player's own, read after it, and no update touches it.
+-- avatars.default.txt comes with the mod (since 0.2.5 it brings no avatars); avatars.txt is the
+-- player's own, read after it, and no update touches it. Install-Avatar.cmd from the avatar kit
+-- adds each installed avatar's avatar.<name> line to it.
 local AVATARS_OWN = [[
 # ItR2 Avatars: your own lines. No update touches this file. Saved changes are picked up within
 # two seconds, also while the game runs. Normally you need nothing here: every player picks
@@ -273,7 +274,9 @@ local AVATARS_OWN = [[
 # what a player chose, on your PC only (none = the game's own body):
 #   player.<Steam name> = <avatar name>
 #   force.<Steam name> = <avatar name> or none
-# The installed avatars are listed in avatars.default.txt.
+#
+# Installed avatars: Install-Avatar.cmd (in an avatar made with the ItR2 avatar kit) adds one
+# avatar.<name> = ... line per avatar below. Leave those lines alone.
 ]]
 local cfg, PRESETS, PRESET_NAMES = {}, {}, {}
 local avatars_text = nil

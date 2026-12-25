@@ -1,14 +1,8 @@
-# ItR2 Avatars: the avatars that come with the mod. Updates replace this file: put your own
+# ItR2 Avatars: settings that come with the mod. Updates replace this file: put your own
 # lines in avatars.txt, which is read after it and wins.
+#
+# No avatars come with the mod since 0.2.5. Make yours with the ItR2 avatar kit, and install
+# a friend's with the Install-Avatar.cmd in their zip; both add the avatar's line to avatars.txt.
 #
 # Everyone without a choice of their own keeps the game's body.
 default = none
-player.SteamName = Rex_Quest_12_No_Feathers_Modified_FurCheeks
-
-# ---------------------------------------------------------------------------------------------
-# Installed avatars, by their After the Fall file name (without .navatar). Leave these alone.
-#   avatar.<name> = <mesh> | <anim blueprint class> | <slot list in the avatars folder>
-# ---------------------------------------------------------------------------------------------
-avatar.Rex_Quest_12_No_Feathers_Modified_FurCheeks = /Game/Mods/ItR2Avatars/Rex/Rex.Rex | /Game/Mods/ItR2Avatars/Rex/ABP_Rex.ABP_Rex_C | Rex.slots.txt
-avatar.RexFTSPSlessmaterialslots = /Game/Mods/ItR2Avatars/RexFTSPSlessmaterialslots/RexFTSPSlessmaterialslots.RexFTSPSlessmaterialslots | /Game/Mods/ItR2Avatars/RexFTSPSlessmaterialslots/ABP_RexFTSPSlessmaterialslots.ABP_RexFTSPSlessmaterialslots_C | RexFTSPSlessmaterialslots.slots.txt
-avatar.VoltexRex = /Game/Mods/ItR2Avatars/VoltexRex/VoltexRex.VoltexRex | /Game/Mods/ItR2Avatars/VoltexRex/ABP_VoltexRex.ABP_VoltexRex_C | VoltexRex.slots.txt

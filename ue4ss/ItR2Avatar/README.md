@@ -1,8 +1,12 @@
 # ItR2 Avatars
 
-Version 0.2.4. Swaps the player bodies in Into the Radius 2 for After the Fall avatars. Three come with it:
-Rex, RexFTSPSlessmaterialslots and VoltexRex. A test build: if something looks wrong, we want to
-hear about it. How to install: `HOW-TO-INSTALL.md`.
+Version 0.2.5. Swaps the player bodies in Into the Radius 2 for your VRChat avatars, and shows you
+the avatars your friends wear. A test build: if something looks wrong, we want to hear about it.
+How to install: `HOW-TO-INSTALL.md`.
+
+No avatars come with the mod. Make yours with the **ItR2 avatar kit** (a separate download: Unity
+exports the avatar, the kit builds it with Unreal Engine 5.5), and install friends' avatars with the
+`Install-Avatar.cmd` in the zip they give you. Everyone needs the same avatars installed.
 
 The mod folder is `IntoTheRadius2\Binaries\Win64\ue4ss\Mods\ItR2Avatar` in the game's folder.
 
@@ -13,23 +17,21 @@ Choose yours in either of two ways:
 
 - In the game, press **F2** until you have the avatar you want (see the panel below), or
 - open `settings.txt` in the mod folder with Notepad and change the `avatar =` line
-  to one of these names, then save:
-  - **Rex_Quest_12_No_Feathers_Modified_FurCheeks**
-  - **RexFTSPSlessmaterialslots**
-  - **VoltexRex**
+  to the name of an installed avatar, then save. The installed avatars are the
+  `avatar.<name> = ...` lines in `avatars.txt`.
 
 For the choices to reach the other players, **the host (the player whose game the
 others join) must have the mod too**. Everyone needs the same avatars installed.
 
 ### avatars.txt (optional)
 
-The file holds only your own lines; no update replaces it. (The avatars that come with the mod are
-listed in `avatars.default.txt`.) You only need it in two cases:
+The file holds your own lines; no update replaces it. Installing an avatar adds its
+`avatar.<name> = ...` line here; leave those alone. Otherwise you only need it in two cases:
 
 - **Players whose choice doesn't arrive**, because they don't have the mod or the host
   doesn't. Give them an avatar on your screen with a line like this:
 
-      player.SteamName = VoltexRex
+      player.SteamName = TheirAvatarName
 
 - **To overrule a player's own choice on your screen only:**
 
@@ -72,11 +74,11 @@ Start the game from Steam as usual. Once you are in a level, a small dark panel
 appears in the **top left corner of the game window on your monitor**. It does
 not appear in the headset. It looks like this:
 
-    ItR2 Avatars 0.2.4
-    You: Rex_Quest_12_No_Feathers_Modified_FurCheeks
+    ItR2 Avatars 0.2.5
+    You: MyAvatar
     F2 next avatar   F3 avatar on/off   T-pose 1.5 s: rebuild
     Net: synced through the host
-    FriendsSteamName: VoltexRex (their choice)
+    FriendsSteamName: TheirAvatar (their choice)
 
 - **You:** shows the avatar you're wearing, or "avatar off".
 - **Net:** whether choices are being shared:

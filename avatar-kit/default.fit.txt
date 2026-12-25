@@ -1,0 +1,16 @@
+# Gear fit for avatars made with the kit. To change it for one avatar, copy this file next to
+# its .navatar as <same name>.fit.txt (or give -Fit <file>), edit it, and run the kit again.
+# These are the values the avatars that came with the mod up to 0.2.4 used, except pawscale.
+#
+# lean <bone> <degrees>: tilt the bone back in the retarget pose, so the vest's shoulder straps
+#   stay out of a deep chest. spine_02 and spine_03 are the game's lower and upper back.
+lean spine_03 5
+# pawscale <factor>: hands and fingers scaled about the wrist. 0.8 suited the Rex paws (1.3 times
+#   a glove); 1 keeps the avatar's own hands.
+pawscale 1
+# twistbones 1: forearm twist bones like the game's, so turning the wrist rolls the forearm skin.
+twistbones 1
+# rootlift <cm>: raise the avatar's pelvis, if its knees look too bent.
+rootlift 3
+# torso|hips <side> <up> <forward>: scale the skin of the chest and belly (or hips) about its joint,
+#   if the vest or belt sinks into the avatar. For example:  torso 0.95 1 0.9

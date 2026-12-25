@@ -11,6 +11,8 @@ negated (positions, normals), quaternions become (x, -y, -z, w), matrices are
 conjugated by diag(-1, 1, 1), and triangles are reversed.
 
 usage: python -I navatar_to_gltf.py <in.navatar> <out.glb> [--blendshapes]
+       [--short-names]       texture names cut to "T<n>_<last 24 characters>", so the cooked paths
+                             stay under Windows' 260-character limit (the avatar kit uses it)
        [--morphs [<regex>]]  also export matching blendshapes as morph targets (default: the
                              face: Unified Expressions, visemes and blinks), for face tracking
 """
@@ -340,7 +342,10 @@ def main():
                 except Exception as e:  # a texture we cannot decode just stays untextured
                     print(f"texture {ti} {f['textures'][ti]['name']}: {e}")
                 if png:
-                    gl.setdefault("images", []).append({"bufferView": add(png), "mimeType": "image/png", "name": f["textures"][ti]["name"]})
+                    iname = f["textures"][ti]["name"]
+                    if "--short-names" in sys.argv:
+                        iname = f"T{ti}_" + re.sub(r"[^A-Za-z0-9_]+", "_", iname)[-24:].strip("_")
+                    gl.setdefault("images", []).append({"bufferView": add(png), "mimeType": "image/png", "name": iname})
                     gl.setdefault("textures", []).append({"source": len(gl["images"]) - 1})
                     tex_index[ti] = len(gl["textures"]) - 1
                     print(f"texture {ti} {f['textures'][ti]['name']} {f['textures'][ti]['fmt']} -> png {len(png)} bytes")
