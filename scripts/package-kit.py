@@ -71,6 +71,25 @@ def main():
     copy(os.path.join(ATF, "release", "Avatar Exporter (DoE + AtF).unitypackage"),
          os.path.join(OUT, "unity", "Avatar Exporter (DoE + AtF).unitypackage"))
 
+    # The compiler bakes the engine's header paths into assertion messages, and the launcher
+    # installs the engine under the user's profile: blank the Windows user name, same length.
+    user = os.environ.get("USERNAME", "")
+    if user:
+        for d, _, fs in os.walk(OUT):
+            for f in fs:
+                p = os.path.join(d, f)
+                b = open(p, "rb").read()
+                n = b
+                for enc in ("ascii", "utf-16-le"):
+                    for sep in ("\\", "/"):
+                        old = (sep + "Users" + sep + user + sep).encode(enc)
+                        new = (sep + "Users" + sep + "x" * len(user) + sep).encode(enc)
+                        n = re.sub(re.escape(old), lambda _: new, n, flags=re.I)
+                if n != b:
+                    open(p, "wb").write(n)
+                if re.search(re.escape(user.encode()), n, re.I) or re.search(re.escape(user.encode("utf-16-le")), n, re.I):
+                    sys.exit(f"must not ship: {p} names the Windows user")
+
     for d, _, fs in os.walk(OUT):
         for f in fs:
             if f.endswith((".pdb", ".pyc")) or f in ("settings.txt", "harness.lua"):
