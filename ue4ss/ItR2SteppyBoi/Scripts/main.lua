@@ -1,4 +1,4 @@
--- ItR2 SteppyBoi 0.2.0: the Stomper ("steppy boi") gets a giant, mostly invisible paw.
+-- ItR2 SteppyBoi 0.2.1: the Stomper ("steppy boi") gets a giant, mostly invisible paw.
 --
 -- The Stomper has no body. Its Blueprint (BP_Stomper_C) teleports about 5 m every 1.5-2 s while
 -- patrolling (every 0.5 s while following, 0.4-0.8 s attacking) and stomps where it lands, all in
@@ -14,14 +14,14 @@
 -- whose Opacity dithers a skinned mesh from 0 (gone) to 1 (solid); our own materials do not load
 -- in ItR2's engine build. Multicast_PlayStompEffects runs on every machine, so in co-op each
 -- player draws their own paws and nothing is sent. Nothing of the game is changed.
-local VERSION = "0.2.0"
+local VERSION = "0.2.1"
 local NAME = "[ItR2SteppyBoi] "
 local function log(fmt, ...) print(NAME .. string.format(fmt, ...) .. "\n") end
 local function safe(fn, ...) local ok, r = pcall(fn, ...); if ok then return r end; return nil end
 local function valid(o) return o ~= nil and safe(function() return o:IsValid() end) == true end
 
 local DIR = debug.getinfo(1, "S").source:match("^@(.*)[/\\]Scripts[/\\]")
-local cfg = { fade = "1,0.8,0.55,0.35,0.15,0", enabled = "on", scale = "10", height = "200", side = "70", peak_before = "0.45", tilt = "55", reach = "-8", tilt_sign = "1", yaw_offset = "0", debug = "off" }
+local cfg = { fade = "1,0.8,0.55,0.35,0.15,0", enabled = "on", scale = "10", height = "200", side = "70", peak_before = "0.45", tilt = "55", reach = "-8", tilt_sign = "-1", yaw_offset = "0", debug = "off" }
 local function load_settings()
     if not DIR then return end
     local f = io.open(DIR .. "\\settings.txt", "r")
@@ -263,6 +263,16 @@ local function side_offset(yaw, foot)
     return V(math.cos(r) * s, math.sin(r) * s, 0)
 end
 
+-- debug: where the ankle is against the toe ball, along the way the paw faces (+ = ahead) and up
+local function ankle(paw)
+    local f = safe(function() return paw.skc:GetSocketLocation(FName("foot_l")) end)
+    local b = safe(function() return paw.skc:GetSocketLocation(BALL) end)
+    if not (f and b) then return 0, 0 end
+    local r = math.rad(paw.yaw or 0)
+    return (f.X - b.X) * math.cos(r) + (f.Y - b.Y) * math.sin(r), f.Z - b.Z
+end
+
+
 -- The gait of one paw, as a digitigrade walk: contact (reaching a little forward, solid), stance
 -- (toes planted, the leg rolls forward over them, heel rising, fading out), lift-off when the
 -- other paw lands, swing (a low arc forward to the predicted next spot, unseen at first, fading
@@ -303,6 +313,10 @@ local function on_stomp(actor, ctx)
     -- the other paw lifts off now (the moment this one lands) and swings to the predicted spot
     local nxt = st.paws[st.foot]
     local to = add(ground(st.ctx, q), side_offset(nyaw, st.foot))
+    if DEBUG and nxt.state == "stance" and nxt.a0 then
+        local a1, h1 = ankle(nxt)
+        log("stance %s: ankle %.0f ahead / %.0f up at landing, %.0f ahead / %.0f up at lift-off (tilt %.0f)", nxt.mirror and "R" or "L", nxt.a0, nxt.h0, a1, h1, nxt.tilt or 0)
+    end
     if nxt.state == "stance" and nxt.spot then
         nxt.swing_from, nxt.swing_tilt0, nxt.yaw0 = copy(nxt.spot), nxt.tilt or num("tilt"), nxt.yaw
     else -- no stance to lift from (the first step, or a lost one): come from a step behind, unseen
@@ -311,6 +325,7 @@ local function on_stomp(actor, ctx)
     nxt.state, nxt.spot, nxt.yaw = "swing", to, nyaw
     nxt.t_lift, nxt.t_due, nxt.t_late = t, t + lo, t + hi + 0.4
 end
+
 
 local function lerp(a, b, k) return a + (b - a) * k end
 local function lerp_yaw(a, b, k) local d = ((b - a + 540) % 360) - 180; return a + d * k end
@@ -339,6 +354,7 @@ local function animate(paw, st, t)
         if dt > paw.hi + 1.0 then paw.state = "idle" end -- the other paw never landed
         if DEBUG and not paw.logged then
             paw.logged = true
+            paw.a0, paw.h0 = ankle(paw)
             local l = safe(function() return paw.actor:K2_GetActorLocation() end) or V(0, 0, 0)
             log("planted paw at (%.0f %.0f %.0f) for spot (%.0f %.0f %.0f), hidden %s", l.X, l.Y, l.Z, paw.spot.X, paw.spot.Y, paw.spot.Z, tostring(safe(function() return paw.actor.bHidden end)))
         end
