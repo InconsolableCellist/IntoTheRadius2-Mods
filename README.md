@@ -31,8 +31,8 @@ the logs in one go when something breaks.
 | [Mod Manager](manager) | 0.2.3 | No |
 
 Each mod's page has its settings, keys and troubleshooting. Tested so far: Avatars, VisualCues and BedFix
-in VR co-op, CrashFix through menu and hub loads. Not yet tried in the game: the VisualCues mask
-timer and shot arcs, and avatars built with the kit.
+in VR co-op (VisualCues' route marks, calls, anomaly arcs, mask timer and shot arcs all seen
+working), CrashFix through menu and hub loads. Not yet tried in the game: avatars built with the kit.
 
 ## Installing
 

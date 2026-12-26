@@ -1,7 +1,7 @@
 # VisualCues for Into the Radius 2
 
-Version 0.2.4. Route marks work in VR co-op (2026-12-19). The mask timer and the arcs for shots
-have not been tried in the game yet.
+Version 0.2.4. Tried in VR co-op (2026-12-19 and 2026-12-20): route marks, calls, anomaly arcs,
+the mask timer and the arcs for enemy and friendly shots all work.
 
 For Deaf and hard-of-hearing players. It shows, quietly and at the edge of your view, what a
 hearing player would hear: an enemy walking or shooting behind you, an anomaly humming beside
