@@ -1,0 +1,29 @@
+# ItR2 SteppyBoi settings. Read when the game starts. settings.txt is yours; settings.default.txt is replaced by updates. Lines are key = value; # starts a comment.
+
+# The giant paw at every Stomper stomp. (on or off)
+enabled = on
+
+# How big the paw is, times a Rex avatar's leg (about 0.6 m knee to sole). 10 is a 6 m shin and a 2 m paw. (2 to 20)
+scale = 10
+
+# How high the paw lifts and comes down from, in cm. (200 to 2000)
+height = 900
+
+# How far left and right of the Stomper's path the two feet land, in cm. (0 to 200)
+side = 70
+
+# How visible the coming paw is just before it lands, 0 to 1. It is always solid at the stomp itself.
+peak_before = 0.45
+
+# Degrees the heel rises as the paw lifts. (0 to 70)
+tilt = 40
+
+
+# Opacity of the leg from the paw up to the knee, in six bands, as shares of the paw's own. 1 = as solid as the paw.
+fade = 1, 0.8, 0.55, 0.35, 0.15, 0
+
+# A pretend Stomper walks back and forth 10 m in front of you, to see the paws and try these settings anywhere. (on or off)
+demo = off
+
+# Extra details in UE4SS.log. (on or off)
+debug = off

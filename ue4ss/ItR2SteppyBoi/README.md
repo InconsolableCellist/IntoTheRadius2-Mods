@@ -4,6 +4,8 @@ The Stomper ("steppy boi") is an invisible anomaly that stomps its way around Ne
 
 - Purely visual: the Stomper's behaviour, damage and timing are the game's own.
 - Co-op: every player who has the mod sees the paws. Players without it see the game as usual.
-- Settings: `settings.txt` (size, lift height, how visible the coming paw is).
+- Settings: `settings.txt`, made from `settings.default.txt` on the first run (size, lift height, how visible the coming paw is, how the leg fades toward the knee).
+- To see it without hunting for a Stomper, set `demo = on`: a pretend Stomper walks back and forth 10 m in front of you, in the hub too.
+- Stompers live in NewTown and the Factory.
 
-Needs the ItR2 avatar paks for the paw mesh (`pakchunk104-ItR2SteppyBoi-Paw`), included in this zip.
+The paw comes in its own pak (`pakchunk104-ItR2SteppyBoi-Paw`), included in this zip; the Avatars mod is not needed.

@@ -20,10 +20,19 @@ local function safe(fn, ...) local ok, r = pcall(fn, ...); if ok then return r e
 local function valid(o) return o ~= nil and safe(function() return o:IsValid() end) == true end
 
 local DIR = debug.getinfo(1, "S").source:match("^@(.*)[/\\]Scripts[/\\]")
-local cfg = { enabled = "on", scale = "7", height = "900", side = "70", peak_before = "0.45", tilt = "40", tilt_sign = "1", yaw_offset = "0", debug = "off" }
+local cfg = { fade = "1,0.8,0.55,0.35,0.15,0", enabled = "on", scale = "10", height = "900", side = "70", peak_before = "0.45", tilt = "40", tilt_sign = "1", yaw_offset = "0", debug = "off" }
 local function load_settings()
-    local f = DIR and io.open(DIR .. "\\settings.txt", "r")
-    if not f then return end
+    if not DIR then return end
+    local f = io.open(DIR .. "\\settings.txt", "r")
+    if not f then -- first run: the player's own copy of the defaults
+        local d = io.open(DIR .. "\\settings.default.txt", "r")
+        if d then
+            local text = d:read("a"); d:close()
+            local o = io.open(DIR .. "\\settings.txt", "w"); if o then o:write(text); o:close() end
+        end
+        f = io.open(DIR .. "\\settings.txt", "r")
+        if not f then return end
+    end
     for l in f:lines() do local k, v = l:match("^%s*([%w_]+)%s*=%s*(.-)%s*$"); if k then cfg[k] = v end end
     f:close()
 end
@@ -33,11 +42,16 @@ local DEBUG = cfg.debug == "on"
 
 local MESH = "/Game/Mods/ItR2Avatars/RexPaw/RexPaw.RexPaw"
 local MAT = "/Game/ITR2/MaterialLibrary/MasterMaterials/M_BaseDitheredTransparency.M_BaseDitheredTransparency"
-local TEX = {
-    [0] = "/Game/Mods/ItR2Avatars/RexPaw/Rex_Quest_1_2_No_Feathers_Modified_FurCheeks_with_explode_MiscMatt_AlbedoTransparency.Rex_Quest_1_2_No_Feathers_Modified_FurCheeks_with_explode_MiscMatt_AlbedoTransparency",
-    [1] = "/Game/Mods/ItR2Avatars/RexPaw/Rex_Quest_1_2_No_Feathers_Modified_FurCheeks_with_explode_BodyMatt_AlbedoTransparency.Rex_Quest_1_2_No_Feathers_Modified_FurCheeks_with_explode_BodyMatt_AlbedoTransparency",
-    [2] = "/Game/Mods/ItR2Avatars/RexPaw/t_Pants_BaseColor.t_Pants_BaseColor",
-}
+-- Material slots of the paw: "index name_bN texture"; band N = 0 at the paw, higher toward the knee.
+local SLOTS = {}
+do local f = DIR and io.open(DIR .. "\\paw-slots.txt", "r")
+   if f then for l in f:lines() do
+       local i, n, t = l:match("^(%d+)%s+(%S+)%s+(%S+)")
+       if i then SLOTS[tonumber(i)] = { tex = t, band = tonumber(n:match("_b(%d+)$")) or 0 } end
+   end; f:close() end end
+-- How much of the paw's opacity each band gets: solid at the paw, gone at the knee.
+local FADE = {}
+for x in (cfg.fade or "1,0.8,0.55,0.35,0.15,0"):gmatch("[^,]+") do FADE[#FADE + 1] = tonumber(x) or 0 end
 local STOMPER = "/Game/ITR2/BPs/Anomalies/Stomper/BP_Stomper.BP_Stomper_C"
 
 local function get_asset(path)
@@ -95,11 +109,12 @@ local function new_paw(ctx, mirror)
     for k = 0, n - 1 do
         local mid = safe(function() return StaticFindObject("/Script/Engine.Default__KismetMaterialLibrary"):CreateDynamicMaterialInstance(skc, mat, FName("SteppyPaw" .. k), 0) end)
         if valid(mid) then
-            local t = TEX[k] and get_asset(TEX[k])
+            local slot = SLOTS[k] or { band = 0 }
+            local t = slot.tex and get_asset(slot.tex)
             if valid(t) then safe(function() mid:SetTextureParameterValue(FName("Albedo"), t) end) end
             safe(function() mid:SetScalarParameterValue(FName("Opacity"), 0) end)
             safe(function() skc:SetMaterial(k, mid) end)
-            mids[#mids + 1] = mid
+            mids[#mids + 1] = { mid = mid, k = FADE[slot.band + 1] or 0 }
         end
     end
     local paw = { actor = a, skc = skc, mids = mids, mirror = mirror, opacity = -1, hidden = false, state = "idle" }
@@ -114,6 +129,13 @@ local function measure(paw)
     local foot, ball, tl, tr = bone("foot_l"), bone("ball_l"), bone("thigh_l"), bone("thigh_r")
     if not (foot and ball and tl and tr) then return false end
     if math.abs(foot.X - o.X) + math.abs(foot.Y - o.Y) + math.abs(foot.Z - o.Z) < 0.01 then return false end -- not posed yet
+    if paw.mirror and not paw.mirrored then
+        -- the right foot: the left one mirrored across the avatar's side-to-side axis
+        local l, s = sub(tl, tr), num("scale")
+        local sc = math.abs(l.X) >= math.abs(l.Y) and V(-s, s, s) or V(s, -s, s)
+        safe(function() a:SetActorScale3D(sc) end); paw.mirrored = true
+        return false
+    end
     paw.ball = sub(ball, o)
     paw.centre = V((foot.X + ball.X) / 2 - o.X, (foot.Y + ball.Y) / 2 - o.Y, 0)
     local f = sub(ball, foot); paw.fwd_yaw = math.deg(math.atan(f.Y, f.X))
@@ -129,7 +151,7 @@ local function set_opacity(paw, o)
     paw.opacity = o
     local hide = o < 0.01
     if hide ~= paw.hidden then safe(function() paw.actor:SetActorHiddenInGame(hide) end); paw.hidden = hide end
-    if not hide then for _, m in ipairs(paw.mids) do safe(function() m:SetScalarParameterValue(FName("Opacity"), o) end) end end
+    if not hide then for _, m in ipairs(paw.mids) do safe(function() m.mid:SetScalarParameterValue(FName("Opacity"), o * m.k) end) end end
 end
 
 -- Puts the paw so its centre rests on spot (ground point) facing yaw, raised by lift cm,
@@ -162,13 +184,14 @@ local function interval(st)
     return 1.5, 2.0
 end
 
-local function stepper_for(actor)
+local function stepper_for(actor, ctx)
+    ctx = ctx or actor
     local key = safe(function() return actor:GetFullName() end)
     if not key then return nil end
     local st = steppers[key]
     if st and valid(st.actor) then return st end
-    st = { actor = actor, key = key, foot = 1, paws = {} }
-    for i = 1, 2 do st.paws[i] = new_paw(actor, i == 2) end
+    st = { actor = actor, ctx = ctx, key = key, foot = 1, paws = {} }
+    for i = 1, 2 do st.paws[i] = new_paw(ctx, i == 2) end
     if not st.paws[1] or not st.paws[2] then return nil end
     steppers[key] = st
     log("Stomper %s: paws ready", key:match("[^%.]+$") or key)
@@ -190,17 +213,20 @@ local function side_offset(yaw, foot)
     return V(math.cos(r) * s, math.sin(r) * s, 0)
 end
 
-local function on_stomp(actor)
+local function on_stomp(actor, ctx)
     if cfg.enabled ~= "on" then return end
-    local st = stepper_for(actor)
+    local st = stepper_for(actor, ctx)
     if not st then return end
     local t = now()
     local p = actor:K2_GetActorLocation()
     st.state = safe(function() return actor.CurrentState end) or 1
     local yaw = facing(st, p)
     local paw = st.paws[st.foot]
-    local spot = add(ground(actor, p), side_offset(yaw, st.foot))
-    paw.state, paw.t0, paw.spot, paw.yaw = "planted", t, spot, yaw
+    local spot = add(ground(st.ctx, p), side_offset(yaw, st.foot))
+    paw.state, paw.t0, paw.spot, paw.yaw, paw.logged = "planted", t, spot, yaw, false
+    paw.swing = st.last and sub(p, st.last) or V(0, 0, 0)
+    if len2(paw.swing) > 1500 then paw.swing = V(0, 0, 0) end
+    paw.swing.Z = 0
     paw.follow = { base = copy(p), side = side_offset(yaw, st.foot) }
     if DEBUG then log("stomp %s at (%.0f %.0f %.0f), ground %.0f, state %d, foot %d", st.key:match("[^%.]+$"), p.X, p.Y, p.Z, spot.Z, st.state, st.foot) end
     -- predict the next one: same step again, the other foot
@@ -222,7 +248,8 @@ local function on_stomp(actor)
         end
         if best then q = best; nyaw = math.deg(math.atan(best.Y - p.Y, best.X - p.X)) end
     end
-    nxt.state, nxt.spot, nxt.yaw = "waiting", add(ground(actor, q), side_offset(nyaw, st.foot)), nyaw
+    nxt.state, nxt.spot, nxt.yaw = "waiting", add(ground(st.ctx, q), side_offset(nyaw, st.foot)), nyaw
+    nxt.swing = V(step.X, step.Y, 0)
     nxt.t_due, nxt.t_late = t + lo, t + hi + 0.4
     nxt.t_start = t + lo * 0.4
 end
@@ -236,16 +263,23 @@ local function animate(paw, st, t)
         -- clients may see the Stomper's move a little after its stomp: follow it while planted
         local cur = safe(function() return st.actor:K2_GetActorLocation() end)
         if cur and len2(sub(cur, paw.follow.base)) > 150 and t - paw.t0 < 0.4 then
-            paw.spot = add(ground(st.actor, cur), paw.follow.side); paw.follow.base = copy(cur)
+            paw.spot = add(ground(st.ctx, cur), paw.follow.side); paw.follow.base = copy(cur)
         end
         local hold = math.min(0.35, lo * 0.2)
         local up = math.min(0.8, lo * 0.45)
         local k = (t - paw.t0 - hold) / up
         if k <= 0 then
             place(paw, paw.spot, paw.yaw, 0, 0); set_opacity(paw, 1)
+            if DEBUG and not paw.logged then
+                paw.logged = true
+                local l = safe(function() return paw.actor:K2_GetActorLocation() end) or V(0, 0, 0)
+                local sc = safe(function() return paw.actor:GetActorScale3D() end) or V(0, 0, 0)
+                log("planted paw at (%.0f %.0f %.0f) for spot (%.0f %.0f %.0f), hidden %s, scale (%.1f %.1f %.1f), mids %d", l.X, l.Y, l.Z, paw.spot.X, paw.spot.Y, paw.spot.Z,
+                    tostring(safe(function() return paw.actor.bHidden end)), sc.X, sc.Y, sc.Z, #paw.mids)
+            end
         elseif k < 1 then
             local e = smooth(k)
-            place(paw, paw.spot, paw.yaw, H * e * e, num("tilt") * math.min(1, k * 2.5))
+            place(paw, add(paw.spot, mul(paw.swing, 0.6 * e)), paw.yaw, H * e * e, num("tilt") * math.min(1, k * 2.5))
             set_opacity(paw, 1 - smooth(k * 1.25))
         else
             paw.state = "idle"; set_opacity(paw, 0)
@@ -259,7 +293,7 @@ local function animate(paw, st, t)
         local over = math.max(0, t - paw.t_due) / math.max(0.05, paw.t_late - paw.t_due)
         local lift = H * (1 - e) + 40 * (1 - over) + 8
         local tilt = num("tilt") * 0.6 * (1 - e)
-        place(paw, paw.spot, paw.yaw, lift, tilt)
+        place(paw, sub(paw.spot, mul(paw.swing or V(0, 0, 0), 0.6 * (1 - e))), paw.yaw, lift, tilt)
         set_opacity(paw, peak * smooth(k) + 0.25 * over)
     elseif paw.state == "fading" then
         local k = (t - paw.t0) / 0.35
@@ -298,4 +332,37 @@ local function try_hook()
     return ok
 end
 LoopInGameThreadWithDelay(2000, function() try_hook(); return false end)
+
+-- demo = on: a pretend Stomper walks back and forth 10 m in front of the player, so the paws
+-- can be seen (and the settings tried) anywhere, without finding a real one.
+if cfg.demo == "on" then
+    local fake = { CurrentState = 1, n = 0 }
+    function fake:IsValid() return true end
+    function fake:GetFullName() return "demo" end
+    function fake:K2_GetActorLocation() return copy(self.pos) end
+    function fake:GetActorForwardVector() return self.fwd end
+    local pawn_ref
+    LoopInGameThreadWithDelay(1700, function()
+        local pc = FindFirstOf("PlayerController")
+        local pawn = valid(pc) and pc.Pawn or nil
+        if not valid(pawn) or not (safe(function() return pawn:GetClass():GetFName():ToString() end) or ""):find("Gameplay") then return false end
+        if pawn ~= pawn_ref or not fake.pos then
+            -- start to the player's left, 10 m ahead, walking right
+            pawn_ref = pawn
+            local l, f = pawn:K2_GetActorLocation(), pawn:GetActorForwardVector()
+            local d = tonumber(cfg.demo_distance) or 1000
+            fake.fwd = V(-f.Y, f.X, 0)
+            fake.pos = V(l.X + f.X * d - fake.fwd.X * 2500, l.Y + f.Y * d - fake.fwd.Y * 2500, l.Z)
+            fake.n = 0
+        else
+            fake.n = fake.n + 1
+            if fake.n % 10 == 0 then fake.fwd = V(-fake.fwd.X, -fake.fwd.Y, 0) end
+            fake.pos = add(fake.pos, mul(fake.fwd, 500))
+        end
+        local ok, err = pcall(on_stomp, fake, pawn)
+        if not ok then log("demo stomp failed: %s", tostring(err)) end
+        return false
+    end)
+    log("demo on: a pretend Stomper walks in front of the player")
+end
 log("%s loaded (scale %s, enabled %s)", VERSION, cfg.scale, cfg.enabled)

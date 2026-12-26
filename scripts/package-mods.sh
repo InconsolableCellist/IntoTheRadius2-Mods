@@ -16,13 +16,16 @@ pack() { # checkout, mod folder, name in the zip's name
     o=$T/$2/IntoTheRadius2; m=$o/$MODS/$2; mkdir -p "$m"
     cp -r "$B/$W/dwmapi.dll" "$o/$W/"; cp -r "$B/$W/ue4ss/"{UE4SS.dll,UE4SS-settings.ini,LICENSE,UE4SS_SDK_Backends} "$o/$W/ue4ss/"; cp -r "$B/$MODS/shared" "$o/$MODS/"
     cp -r "$1/ue4ss/$2/Scripts" "$1/ue4ss/$2/mod.json" "$m/"; rm -f "$m/Scripts/harness.lua"; : > "$m/enabled.txt"
-    for f in README.md avatars.default.txt; do [ ! -f "$1/ue4ss/$2/$f" ] || cp "$1/ue4ss/$2/$f" "$m/"; done
+    for f in README.md avatars.default.txt settings.default.txt paw-slots.txt; do [ ! -f "$1/ue4ss/$2/$f" ] || cp "$1/ue4ss/$2/$f" "$m/"; done
     cp $R/package/HOW-TO-INSTALL.md "$m/"
     # Avatars (0.2.5): only the shared pak (the game body stand-in, materials, arm blueprint). No
     # avatars ship; players make their own with the avatar kit (scripts/package-kit.py).
     if [ "$2" = ItR2Avatar ]; then mkdir -p "$o/Content/Paks/~mods"; cp "$B/Content/Paks/~mods/"pakchunk100-* "$o/Content/Paks/~mods/"; fi
+    # SteppyBoi (0.1.0): its own pak, the giant paw (cut from the Rex avatar by tools/crop_leg.py,
+    # cooked as chunk 104), taken from the test copy where it was last tested.
+    if [ "$2" = ItR2SteppyBoi ]; then mkdir -p "$o/Content/Paks/~mods"; cp /mnt/c/dev/itr2-mod/game/IntoTheRadius2/Content/Paks/~mods/pakchunk104-ItR2SteppyBoi-Paw-* "$o/Content/Paks/~mods/"; fi
     find "$m" -type f \( -name '*.md' -o -name '*.default.txt' -o -name mod.json \) -exec sed -i 's/\r*$/\r/' {} +
-    if find "$o" -name settings.txt -o -name avatars.txt -o -name mods.txt -o -name harness.lua -o -name '*.slots.txt' -o -name 'pakchunk10[1-9]*' | grep .; then echo "must not ship"; exit 1; fi
+    if find "$o" -name settings.txt -o -name avatars.txt -o -name mods.txt -o -name harness.lua -o -name '*.slots.txt' -o -name 'pakchunk10[1-35-9]*' | grep .; then echo "must not ship"; exit 1; fi
     ( cd "$T/$2" && zip -q -r -X "$zip" IntoTheRadius2 ); ls -la "$zip"
 }
-pack $R ItR2Avatar Avatars; pack $R ItR2VisualCues VisualCues; pack $R ItR2BedFix BedFix; pack $R ItR2CrashFix CrashFix
+pack $R ItR2Avatar Avatars; pack $R ItR2VisualCues VisualCues; pack $R ItR2BedFix BedFix; pack $R ItR2CrashFix CrashFix; pack $R ItR2SteppyBoi SteppyBoi

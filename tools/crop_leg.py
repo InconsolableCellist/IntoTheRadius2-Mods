@@ -2,14 +2,16 @@
 
 Keeps the whole skeleton and the skinned meshes' triangles whose vertices are mostly weighted
 to the leg's lower bones (calf, foot, ball, toes), drops unskinned meshes, and adds a vertex
-colour whose alpha is 1 at the paw and fades to 0 towards the knee (for a material that can
-use it). Usage: crop_leg.py <in.glb> <out.glb> [side=l] [min_weight=0.5]
+set of height bands, each with its own material slot named <material>_b<N> (0 = the paw), so
+a mod can give each band its own opacity and fade the leg out toward the knee.
+Usage: crop_leg.py <in.glb> <out.glb> [side=l] [min_weight=0.5] [bands=5]
 """
 import json, struct, sys
 
 src, dst = sys.argv[1], sys.argv[2]
 side = (sys.argv[3] if len(sys.argv) > 3 else "l").lower()
 min_w = float(sys.argv[4]) if len(sys.argv) > 4 else 0.5
+bands = int(sys.argv[5]) if len(sys.argv) > 5 else 5
 
 data = open(src, "rb").read()
 jlen = struct.unpack_from("<I", data, 12)[0]
@@ -92,7 +94,7 @@ y0, y1 = min(ys), max(ys)
 print(f"kept {sum(len(k[2]) for k in kept_prims)} triangles in {len(kept_prims)} sections, height {y0:.3f}..{y1:.3f}")
 fade_from = y0 + (y1 - y0) * 0.35  # solid up to a third of the way to the knee, then fading to 0 at the top
 
-meshes = {}
+meshes, band_mats = {}, {}
 for mi, p, tris, pos in kept_prims:
     at = p["attributes"]
     used = sorted({v for t in tris for v in t})
@@ -108,13 +110,24 @@ for mi, p, tris, pos in kept_prims:
             mx = {5121: 255, 5123: 65535}[ctype]
             vals = [tuple(round(x * mx) for x in v) for v in vals]
         attrs[name] = add(vals, ctype, a["type"], norm, 34962)
-    alpha = [max(0.0, min(1.0, 1 - (pos[v][1] - fade_from) / max(1e-6, y1 - fade_from))) for v in used]
-    attrs["COLOR_0"] = add([(1.0, 1.0, 1.0, a) for a in alpha], 5126, "VEC4", target=34962)
-    ind = add([remap[v] for t in tris for v in t], 5125, "SCALAR", target=34963)
-    prim = {"attributes": attrs, "indices": ind, "mode": 4}
-    if "material" in p:
-        prim["material"] = p["material"]
-    meshes.setdefault(mi, []).append(prim)
+    # split into height bands, each with its own copy of the material, so a mod can fade the
+    # leg toward the knee one band at a time (band 0 is the paw, solid up to fade_from)
+    by_band = {}
+    for t in tris:
+        y = sum(pos[v][1] for v in t) / 3
+        b = 0 if y < fade_from else 1 + min(bands - 2, int((y - fade_from) / max(1e-6, y1 - fade_from) * (bands - 1)))
+        by_band.setdefault(b, []).append(t)
+    for b in sorted(by_band):
+        ind = add([remap[v] for t in by_band[b] for v in t], 5125, "SCALAR", target=34963)
+        prim = {"attributes": dict(attrs), "indices": ind, "mode": 4}
+        if "material" in p:
+            key = (p["material"], b)
+            if key not in band_mats:
+                m = json.loads(json.dumps(j["materials"][p["material"]]))
+                m["name"] = m.get("name", "mat") + "_b%d" % b
+                band_mats[key] = len(j["materials"]); j["materials"].append(m)
+            prim["material"] = band_mats[key]
+        meshes.setdefault(mi, []).append(prim)
 
 # Rebuild the mesh list and the nodes that point at meshes.
 order = sorted(meshes)
