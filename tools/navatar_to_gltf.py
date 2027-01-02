@@ -141,6 +141,16 @@ def read(path, blendshapes=False):
                 f["renderers"].append(rd)
         elif tag == "END ":
             break
+    # The avatar's top object carries the scale it was given in its Unity scene: VRChat users size
+    # their avatar there (PhenomBlaze-Rex, a Rex 1.2 like the others, came at 1.3, so it was
+    # built 1.3 times the size of the other Rexes and stood 30 cm above the game body). The game
+    # body decides the size here, so drop a uniform scale on the top object; scales below it,
+    # which shape the rig itself, stay.
+    for n in f["nodes"]:
+        sc = n["scale"]
+        if n["parent"] == -1 and max(sc) - min(sc) < 1e-4 and abs(sc[0] - 1) > 1e-4 and sc[0] > 0:
+            print(f"top object {n['name']}: scene scale {sc[0]:g} dropped")
+            n["scale"] = [1.0, 1.0, 1.0]
     return f
 
 
